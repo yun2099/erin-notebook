@@ -4,8 +4,8 @@ export const kinds={trade:'물물교환',shop:'골드 상점',market:'거래소 
 const period={daily:'일일',weekly:'주간',unlimited:'무제한'};
 const scope={character:'캐릭터',server:'서버'};
 export const days=['월','화','수','목','금','토','일'];
-const number='type="number" min="1" max="1000000000" step="1" required';
-const amount=(label,key,value=1)=>field(label,key,value,'number',number.slice(14));
+const number='min="1" max="1000000000" step="1" required';
+const amount=(label,key,value=1)=>field(label,key,value,'number',number);
 const text=(label,key,value,required=false)=>field(label,key,value,'text','maxlength="160"'+(required?' required':''));
 const select=(label,key,entries,chosen)=>`<label>${label}<select name="${key}">${Object.entries(entries).map(([k,t])=>
   `<option value="${k}" ${k===String(chosen)?'selected':''}>${t}</option>`).join('')}</select></label>`;
@@ -73,14 +73,17 @@ export function record(r,done){
   if(count){
     const update=()=>$('#obtained').textContent=count.validity.valid?`${n(BigInt(r.qty)*BigInt(+count.value))}개`:'—';
     count.oninput=update;update();
-    form.onsubmit=run(()=>write('record',{id:r.id,count:+count.value},`${verb} 횟수를 기록했습니다.`));
+    form.onsubmit=run(()=>{
+      if(r.reset_at&&Date.parse(r.reset_at)<=Date.now())throw Error('초기화 시각이 지났습니다. 새 잔여 횟수를 확인한 뒤 기록하세요.');
+      return write('record',{id:r.id,count:+count.value},`${verb} 횟수를 기록했습니다.`);
+    });
   }else form.onsubmit=e=>e.preventDefault();
 }
 
 function inputLine(row={}){
   return `<div class="rc-line">
     <input name="input_name" aria-label="요구 아이템" maxlength="160" required placeholder="아이템명" value="${esc(row.name)}">
-    <input name="input_qty" aria-label="요구량" ${number} placeholder="수량" value="${esc(row.qty)}">
+    <input name="input_qty" aria-label="요구량" type="number" ${number} placeholder="수량" value="${esc(row.qty)}">
     <button type="button" class="plain" aria-label="재료 삭제" data-drop>${icon('close')}</button></div>`;
 }
 export function editor(kind,row,done){

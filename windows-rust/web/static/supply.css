@@ -9,7 +9,7 @@
 .sp-query-label{font-size:17px;gap:8px;color:var(--green);margin-right:12px}
 #supplyQuick .search{height:42px;min-width:0}
 #supplyQuick .search input{width:100%}
-.sp-qty{font-size:14px;color:#415548;font-weight:550}
+.sp-qty{font-size:14px;color:#415548;font-weight:550;white-space:nowrap}
 #supplyQty{border:1px solid #dbe2dc;border-radius:9px;max-width:126px;width:9vw;height:42px;padding:10px;color:var(--ink);text-align:right}
 #supplyQuick small{grid-column:2/-1;color:var(--muted);line-height:1.6}
 #supplyCompareButton,#spControls .plain{color:var(--green)}
@@ -122,7 +122,7 @@ dialog:has(#supplyCompare){max-width:min(870px,94vw)}
   #supplyQuick .search{grid-column:1/-1}
   .sp-query-label{grid-column:1}
   .sp-qty{grid-column:2;grid-row:1;justify-content:flex-end;font-size:13px}
-  #supplyQty{width:calc(100% - 55px);height:36px}
+  #supplyQty{width:calc(100% - 64px);height:36px}
   .sp-compare{grid-template-columns:1fr}
   #offerForm .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
   #offerForm .fields label:last-child,#supplyRecord .fields label:last-child{grid-column:auto}

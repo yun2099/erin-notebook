@@ -17,11 +17,11 @@ function offerRows(list,trade){
     <tbody>${list.map((r,i)=>`<tr>
       <td>${item(r.name+' × '+n(r.qty),seller(r))}</td>
       <td data-label="${trade?'재료':'가격'}">${trade?
-        r.materials.map(m=>`<div>${esc(m.name)} × ${n(m.qty)}<small>보유 ${n(m.owned)}</small></div>`).join(''):
+        r.materials.map(m=>`<div>${esc(m.name)} × ${n(m.qty)}<small>${state.id?'보유 '+n(m.owned):'보유량 미확인'}</small></div>`).join(''):
         `<b class="sp-gold">${n(r.price)} 골드</b><small>${r.qty>1?`${n(r.qty)}개 묶음`:'개당 가격'}</small>`}</td>
       <td data-label="상태">${available(r)}<div>${compareButton(i)}</div></td>
       <td data-label="한도">${periodInfo(r)}
-        <small>${r.scope==='server'?'서버':'캐릭터'} · ${r.used==null?'기록 없음':n(r.used)+'회 이용'}</small></td>
+        <small>${r.scope==='server'?'서버':'캐릭터'} · ${!state.id?'캐릭터 미선택':n(r.used)+'회 이용'}</small></td>
       <td><div class="actions">${edit(i)}<button type="button" data-offer-log="${i}"
         ${state.id?'':'disabled title="재고 관리에서 캐릭터를 등록하세요."'}>${trade?'교환':'구매'} 기록</button></div></td>
       </tr>`).join('')}</tbody></table>`;

@@ -1,16 +1,16 @@
-# 에린 수첩 v0.3.0 · Windows Rust 설계와 구현 범위
+# 에린 수첩 v0.4.0 · Windows Rust 설계와 구현 범위
 
 승인된 설계 · 대상 Windows 10/11 x64 · 배포물 `erin-notebook.exe`
 
 [실행 및 빌드 안내](windows-rust/README.md) · [Windows CI](.github/workflows/build-windows.yml)
 
-Rust 앱은 SQLite에 재고·골드 이력, 공식 제작·가공 목록과 사용자가 보완한 레시피를 저장한다. **재고 관리**, **레시피 관리**, **가공 계산기**는 같은 DB를 사용한다. 계산 결과와 진행 중인 가공 작업은 별도 테이블에 저장하지 않는다. 물물교환·골드 상점과 드랍 통계는 후속 설계다.
+Rust 앱은 SQLite에 재고·골드 이력, 공식 제작·가공 목록과 레시피 편집값, 물물교환·골드 상점과 사용 기록, 마지막 거래소 시세를 저장한다. **재고 관리**, **레시피 관리**, **가공 계산기**, **조달 관리**는 같은 DB를 사용한다. 계산 결과와 진행 중인 가공 작업은 따로 저장하지 않는다. 드랍 통계는 후속 설계다.
 
 ## 1. Windows 명세와 확인 범위
 
-확인한 `capabilities`에는 31개 명령의 이름·설명·출력 예시가 있었다. 이 명세에서 8개를 조회 후보로 허용하고 23개를 제외한다. 실제 목록은 연결된 CLI 버전에 따라 달라질 수 있다.
+확인한 `capabilities`에는 31개 명령의 이름·설명·출력 예시가 있었다. 묶음에서 인수 없는 조회 8개를 선택할 수 있다. 제외한 23개 중 거래소 조회 2개는 품목을 지정해 별도로 요청한다. 실제 목록은 연결된 CLI 버전에 따라 달라질 수 있다.
 
-v0.2.2의 재고 동기화는 사용자가 실제 Windows 게임 환경에서 확인했다. v0.3.0에서 추가한 서버명 자동완성·가방 무게·가공 현황은 공식 명세의 출력 예시와 모의 응답으로 검증했다.
+v0.3.0은 사용자가 실제 Windows 게임 환경에서 확인했다. v0.4.0 거래소 연동은 공식 명세에 맞춘 모의 응답을 사용해 검증한다.
 
 | 조회 명령 | 출력 예시의 구조 | 앱의 처리 |
 |---|---|---|
@@ -22,6 +22,8 @@ v0.2.2의 재고 동기화는 사용자가 실제 Windows 게임 환경에서 �
 | `get_craftable_items` | `craftingUnlocked`, `items` 배열과 항목별 `Ingredients` | 제작 목록, 1회 산출량·전체 투입 재료, 성공률 저장 |
 | `get_alterable_items` | `items` 배열과 항목별 `MissingIngredients` | 가공 목록, 1회 산출량과 수집 당시 부족 재료 저장 |
 | `get_altering_works` | `completedCount`, `works` 배열에 시설·상태·`RemainingSeconds` 등 | 가공 현황에서 시설별 대기·진행 중·완료 표시 |
+| `get_market_prices` | `Results`의 `Query`, `Matched` 및 `Rows`에 `DisplayName`, `InStock`, `MinUnitPrice` | 거래소 이름 검색, 규격별 매물 유무와 최저가 캐시 |
+| `get_market_price_detail` | 품목 규격, `MinAskUnitPrice`와 `PriceTiers`의 `UnitPrice`, `Count` | 선택한 항목의 최저 세 가격대까지 수량별 소계 계산 |
 
 명세에 나온 거래소 시세는 데카 단위이며 조회 조건이 필요하다. 현재 명세로는 물물교환 조건, 골드 상점 가격·일일 및 주간 한도, 가공의 전체 투입량·기본 시간, 공식 드랍 확률과 시도별 결과를 확인할 수 없다. 작업의 남은 시간을 1회 가공 시간으로 사용하지 않는다.
 
@@ -50,6 +52,12 @@ flowchart LR
     C --> B[재고 동기화]
     C --> D[CLI 묶음 받기]
     C --> M[제작·가공 수집]
+    C -->|품목 지정| Q[데카 시세 및 상세 수량]
+    Q --> X[SQLite 시세 캐시]
+    X --> J[조달 방법 비교]
+    A --> O[SQLite 교환·상점 목록과 사용 기록]
+    O --> J
+    H -->|부족 수량| J
     C --> L[가공 현황·서버명·무게 개별 조회]
     M -->|분류별 검증과 병합| T[SQLite 마스터 목록]
     T --> K[계산용 레시피]
@@ -103,7 +111,7 @@ flowchart LR
 
 | API | 용도 |
 |---|---|
-| `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 `{}`로 즉시 재확인. `inventory_ready`, `profile_required`, `master_ready`, `works_ready`, `realm_ready`, `weight_ready` 포함 |
+| `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 `{}`로 즉시 재확인. `inventory_ready`, `profile_required`, `master_ready`, `works_ready`, `realm_ready`, `weight_ready`, `market_ready`, `market_detail_ready` 포함 |
 | `GET /api/cli/capabilities` | 현재 연결된 공식 CLI의 원본 명세. **명세 파일 받기**에서 `cli-capabilities.json`으로 저장 |
 | `GET /api/cli/overview` | 명세 버전 `revision`, 주제별 `groups`와 명령 ID·이름, 제외 수 `skipped_count` |
 | `POST /api/cli/bundle` | 본문에 `revision`과 `ids` 배열을 전송해 `cli-bundle.json` 다운로드. DB 변경 없음 |
@@ -166,7 +174,8 @@ flowchart LR
 
 | 요청 필드 | 계산 규칙 |
 |---|---|
-| `recipe_id`, `qty` | 필수. 목표 레시피와 최종 보유 수량 1~1조 |
+| `recipe_id` 또는 `name` | 목표 레시피 ID와 부족 품목명 중 하나를 지정한다. 이름으로 조달 비교를 요청한 경우에는 목표 품목의 재고를 다시 차감하지 않고 하위 투입 재료의 재고만 차감한다. |
+| `qty` | 필수. 1~1조의 정수로 입력한다. ID 지정 시 목표 보유 수량, 이름 지정 시 추가 필요량이다. |
 | `character_id` | 생략하면 보유량 0으로 계산하고 경고한다. 지정하면 가방·개인·공용의 최신 확인분을 이름별로 합산한다. |
 | `choices` | 하위 산출물 이름과 레시피 ID를 연결한다. 여러 후보가 있고 선택을 생략하면 투입 재료가 있는 항목을 우선하고 경고한다. |
 | `levels` | 시설명별 레벨 1~100. 기본값은 1 |
@@ -179,9 +188,59 @@ flowchart LR
 4. `work_sec`은 누적 작업 시간, `elapsed_sec`은 선택한 모드의 경과 시간이다. `times`는 세 모드를 함께 비교하고 단계별 `start_sec`과 `end_sec`은 선택한 모드를 따른다. 필요한 재료나 시간이 미정이면 총시간과 단계별 시작·종료 시각은 `null`이다. 확인한 시간 합계는 `known_work_sec`, 안내는 `warnings`로 제공한다.
 5. 계산은 재료 확보 후의 예상 작업 시간을 다룬다. 이동·임의 대기, 제작 실패나 추가 성공, 현재 진행 중인 작업은 자동 반영하지 않는다. 예상 슬롯 수는 사용자가 정하며 게임에서 실제 작업을 예약하지 않는다.
 
+### 조달 관리와 시세 API
+
+[조달 관리](windows-rust/src/merchant.rs) · [한도 집계](windows-rust/src/merchant/limits.rs) · [표 입력](windows-rust/src/merchant/table.rs) · [거래소 CLI](windows-rust/src/cli/market.rs) · [응답 검증](windows-rust/src/cli/market/quotes.rs)
+
+| API | 본문과 결과 |
+|---|---|
+| `POST /api/merchant/read` | `{"character_id":1,"needs":[{"name":"가상 원목","qty":9}]}`. 요청한 필요량으로 `offers`별 횟수와 가능 여부를 계산한다. 필요량을 생략한 품목은 1개 기준이다. |
+| `POST /api/merchant/save` | `offer`에 아래 예시의 거래 조건을 넣는다. 수정할 때는 해당 항목의 `id`를 포함한다. |
+| `POST /api/merchant/remove` | `id`로 항목을 비활성화한다. 같은 조건으로 다시 등록하면 기존 횟수를 반영한다. |
+| `POST /api/merchant/import` | `kind`에 `trade` 또는 `shop`, `text`에 TSV·CSV, `apply`에 미리보기 `false` 또는 저장 `true`를 지정한다. |
+| `POST /api/merchant/record` | `character_id`, 항목 `id`와 완료 횟수 `count`를 보낸다. 최근 기록 취소 시 `count` 대신 `undo_id`에 `last_record.id`를 넣는다. |
+| `POST /api/merchant/settings` | `reset_day`는 월요일 1~일요일 7, `reset_hour`는 한국 시간 0~23이다. |
+| `GET /api/market` | 저장한 전체 `entries`를 반환한다. 각 항목은 `name`, `matched`, `checked_at`과 규격별 `rows`를 포함한다. |
+| `POST /api/market/prices` | `{"names":["가상 원목"],"exact":true}`로 정확한 이름을 최대 20개까지 조회한다. 부분 검색은 `exact:false`와 이름 하나를 사용한다. |
+| `POST /api/market/detail` | `{"id":"조회한 행 ID"}`로 캐시에서 규격을 가져와 해당 품목의 상세 시세를 갱신한다. 두 시세 POST는 조회한 항목만 반환한다. |
+
+~~~json
+{
+  "character_id": 1,
+  "offer": {
+    "kind":"trade", "name":"가상 원목", "qty":3,
+    "npc":"예시 상인", "region":"예시 마을", "variant":"연습",
+    "inputs":[{"name":"가상 밀","qty":2},{"name":"가상 양털","qty":1}],
+    "period":"daily", "limit":5, "scope":"character"
+  }
+}
+~~~
+
+- `trade`는 1회 요구 재료 전체를 `inputs`에 넣는다. `shop`은 `inputs`를 비우고 1회 가격 `price`를 골드로 넣는다. `daily`와 `weekly`는 `limit`을 양의 정수로, `unlimited`는 `null`로 보낸다. 등록 표는 [일괄 등록 예시](windows-rust/README.md#교환과-상점-표-붙여넣기)를 따른다.
+- 일일은 매일 오전 6시, 주간은 월요일 오전 6시(한국 시간)가 기본값이다. [넥슨 초기화 안내](https://mabinogimobile.nexon.com/Support/FAQ/2752952) 초기화 시각마다 기존 기록을 지우지 않는다. 조회할 때 가장 최근 경계부터 취소되지 않은 거래만 집계한다. `scope`가 `character`이면 해당 캐릭터만, `server`이면 같은 계정 별칭과 서버의 캐릭터를 합산한다. 기록 추가 시 남은 한도 확인과 쓰기를 같은 트랜잭션에서 처리한다.
+- 품목별로 필요 수량을 1회 획득량으로 나눠 올림한 `batches`를 구하고 `materials`의 요구 재료와 `cost`의 총 골드, `remaining`과 `possible`을 제공한다. 재고·골드가 불충분하게 조회돼 판단할 수 없으면 `possible`은 `null`이다. 품목 간 재고나 지출을 예약하지 않는다. 기록 버튼은 재고나 잔액을 바꾸지 않는다.
+- 거래소 조회는 앱이 정해 둔 명령과 JSON 인수 하나만 사용한다. 일반 검색과 큰따옴표로 감싼 정확한 이름 검색을 구분한다. 품목명은 2~160자로 제한한다. 시세판은 5초 이내에 같은 값을 반환할 수 있다. 상세 요청을 1초 간격으로 보낸다. 명령, 조회명, 행의 규격이나 가격대가 맞지 않거나 부분 응답이면 이전 캐시를 유지한다.
+- `Matched:false`는 거래 가능 품목 없음, `InStock:false`는 품절이다. `checked_at`은 목록 조회 시각, `detail_at`은 해당 규격의 상세 조회 시각이다. 일반 시세 갱신 시 이전 상세 수량을 버린다. 사용자가 접속 중인 게임의 시세이며 프로필 전환만으로 갱신되지 않는다.
+- 데카 단가 × 부족량은 수량을 확인하기 전의 예상액이다. 상세 가격이 있으면 각 가격대의 실제 수량 범위에서만 소계를 합산한다. 최저 세 가격대까지의 수량이 부족하면 남은 수량과 금액 미정을 표시한다. 데카와 골드를 환산하지 않으며 게임 거래는 실행하지 않는다.
+
+### Windows 업데이트 API
+
+[버전 확인](windows-rust/src/update.rs) · [릴리스와 해시 검증](windows-rust/src/update/release.rs) · [파일 교체 및 복구](windows-rust/src/update/files.rs)
+
+| API | 처리 방식 |
+|---|---|
+| `GET /api/update` | 앱 시작 시 확인한 `current`, `supported`, `available`과 Windows에서의 확인 성공 여부 `checked`를 반환한다. 새 버전이 있으면 `version`을 제공한다. |
+| `POST /api/update/check` | `{}`로 공개 GitHub Releases를 다시 확인한다. 오프라인일 때도 로컬 앱을 계속 실행한다. |
+| `POST /api/update/install` | 예시 `{"version":"v0.4.1"}`. 실제 확인된 후보와 현재 공개 후보가 모두 일치할 때만 교체한다. 성공하면 `{"status":"restarting"}`을 반환한다. |
+
+1. Windows에서만 `yun2099/erin-notebook`의 공개 릴리스를 HTTPS로 확인한다. 현재보다 높은 정식 `vX.Y.Z` 태그만 허용한다. 브라우저는 설치할 경로나 URL을 지정할 수 없다. 설치 버튼을 누르기 전에는 실행 파일을 내려받지 않는다.
+2. 릴리스의 `erin-notebook.exe.sha256`과 `erin-notebook.exe`를 받는다. 크기와 SHA-256을 검증하고 제공된 GitHub 자산 해시와도 대조한다. 실행 파일 옆의 임시 파일에 저장한 뒤 다시 해시를 확인한다. 체크섬은 동일 릴리스의 파일 일치 여부를 확인하는 용도다.
+3. 기존 파일을 덮어쓰지 않고 `.old`로 옮긴 뒤 새 파일을 배치한다. `--portable`과 `--no-browser`를 유지한 채 새 프로세스를 시작한다. 새 프로세스는 기존 서버 잠금이 풀릴 때까지 기다린다. 교체나 즉시 시작에 실패하면 원래 파일로 복원을 시도하고 수동 다운로드 링크를 표시한다.
+4. 새 앱이 실행된 뒤 `.old.sha256`의 기록과 원본·새 실행 파일의 해시가 일치해야 이전 파일을 정리한다. 업데이트 모듈은 DB를 열지 않는다. 앱은 기존 저장 위치에 필요한 테이블만 초기화한다.
+
 ## 3. SQLite ERD
 
-[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력, 제작·가공 목록, 레시피 편집값을 더해 10개 테이블을 사용한다.
+[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력, 제작·가공 목록, 레시피 편집값, [교환·상점 테이블](windows-rust/src/merchant/schema.sql) 4개와 [거래소 시세](windows-rust/src/cli/market/cache.rs)를 더해 15개 테이블을 사용한다.
 
 ~~~mermaid
 erDiagram
@@ -204,6 +263,19 @@ erDiagram
         text variant PK
         text patch_json
     }
+    merchant_offers ||--o{ merchant_usage : records
+    characters ||--o{ merchant_usage : completes
+    merchant_usage ||--o| merchant_cancellations : cancels
+    merchant_reset {
+        int singleton PK
+        int reset_day
+        int reset_hour
+    }
+    market_cache {
+        text display_name PK
+        text checked_at
+        text rows_json
+    }
     locations ||--o{ snapshots : history
     snapshots ||--o{ stock_lines : includes
     items ||--o{ stock_lines : identifies
@@ -221,6 +293,11 @@ erDiagram
 | gold_snapshots | 실행 ID를 기본키로 사용. 잔액 0과 조회 기록 없음을 구분 |
 | master_items | 분류·표시 이름·변형의 복합 기본키. 항목별 최종 수집 시각과 선별한 필드를 JSON으로 저장 |
 | recipe_edits | 같은 복합 기본키로 공식 항목의 변경값 또는 직접 등록한 항목을 저장. 직접 등록도 가능하도록 공식 원본에 대한 외래 키는 두지 않음 |
+| merchant_offers | 종류·품목명·NPC·지역·구분이 유일. 획득량, 전체 요구 재료 또는 골드, 제한 주기와 범위, 활성 여부 |
+| merchant_usage | 캐릭터와 거래 항목 참조, 완료 횟수와 당시 조건, 기록 시각 |
+| merchant_cancellations | 취소 대상 거래 기록 ID가 기본키. 원본 보존 |
+| merchant_reset | DB 단위로 한 행. 한국 시간 기준 초기화 요일과 시각 |
+| market_cache | 표시 이름이 기본키. 목록 시각과 규격·가격·매물 수량을 저장하며 응답의 즐겨찾기 값은 제외 |
 
 마스터 목록과 레시피 편집값은 같은 DB의 모든 프로필이 공유한다. 공식 목록을 다시 수집해도 변경한 값은 유지되고 수정하지 않은 필드는 최신 공식값을 따른다. 마스터 화면의 시각은 해당 분류의 최근 갱신 시각이다. 보유량·성공률·가능 여부는 항목마다 수집 당시 캐릭터와 시점이 다를 수 있다.
 
@@ -232,11 +309,6 @@ erDiagram
 
 ~~~mermaid
 erDiagram
-    items ||--o{ offers : acquired
-    offers ||--o{ offer_lines : payment
-    items ||--o{ offer_lines : required
-    offers ||--o{ offer_usage : usage
-    characters ||--o{ offer_usage : records
     activities ||--o{ official_rates : published
     items ||--o{ official_rates : target
     activities ||--o{ observations : samples
@@ -247,7 +319,6 @@ erDiagram
     items ||--o{ observation_items : obtained
 ~~~
 
-- **조달** — 부족한 품목마다 직접 가공의 투입량과 시간, 교환 요구량, 구매 묶음과 골드, 한도 적용 후 남는 부족량을 비교한다. 이용 실적이 없으면 최대 한도와 실제 잔여 여부를 구분한다. CSV·JSON 입출력, Excel·구글 시트 TSV 붙여넣기, 미리보기와 수정을 제공한다.
 - **통계** — 공식 확률은 출처·조건·적용일을 보존한다. 같은 캐릭터와 위치 범위의 전후 기록을 비교하고 소비·이동을 확인한 뒤 누적한다. 총 획득량을 총 시도 수로 나눈 값은 개/회로 표시한다. 성공한 시도 수가 있을 때만 성공률을 별도로 표시한다.
 
 기존 Python 앱의 재고는 CSV로 내보내고 Windows 앱의 미리보기에서 내용을 확인한다. 이전 이력까지 필요한 경우 원본 DB를 따로 보존한다. Rust 앱끼리 업데이트할 때는 같은 저장 모드의 기존 SQLite DB를 사용한다.
@@ -271,6 +342,9 @@ windows-rust/
     master.rs · master/      제작·가공 검증과 저장
     recipes.rs · recipes/    공식 목록과 편집값 병합, 표 미리보기와 저장
     planner.rs · planner/    다단계 재고 차감, 시설별 시간 계산 및 테스트
+    merchant.rs · merchant/  교환·상점, 잔여 한도 및 조달 비용
+    cli/market.rs · cli/market/  거래소 조회, 가격대 검증과 캐시
+    update.rs · update/      Windows 정식 버전 확인, 무결성 검사 및 교체
     exchange.rs              CSV·TSV 입출력
   migrations/                실행 파일에 포함할 SQL
   web/                       HTML·CSS·JS·SVG
@@ -304,16 +378,19 @@ cargo build --release --locked --target x86_64-pc-windows-msvc --bin erin-notebo
 dumpbin /DEPENDENTS .\target\x86_64-pc-windows-msvc\release\erin-notebook.exe
 ~~~
 
-배포 대상은 `target\x86_64-pc-windows-msvc\release\erin-notebook.exe` 한 개다. [DLL 의존성 검사](https://learn.microsoft.com/en-us/cpp/build/reference/dependents?view=msvc-170)와 함께 Python·Node·개발 도구가 없는 Windows 10/11 x64에서 실행과 재시작, 한글 경로, 브라우저 열기, CSV 왕복을 검증한다. DB와 내보낸 파일은 실행 중 따로 생성된다.
+실행에는 `target\x86_64-pc-windows-msvc\release\erin-notebook.exe` 한 파일만 필요하다. Windows 빌드는 실행 검사를 통과한 파일의 SHA-256을 `erin-notebook.exe.sha256`에 적어 두 파일을 모두 아티팩트로 올린다. 릴리스 작업은 아티팩트를 다시 검증해 동일한 두 파일을 배포한다. [DLL 의존성 검사](https://learn.microsoft.com/en-us/cpp/build/reference/dependents?view=msvc-170)와 함께 Python·Node·개발 도구가 없는 Windows 10/11 x64에서 실행과 재시작, 한글 경로, 브라우저 열기, CSV 왕복을 검증한다. DB와 내보낸 파일은 실행 중 따로 생성된다.
 
 ## 5. 검증 범위
 
-[Windows 실행 검사](.github/scripts/smoke-windows.ps1)는 게임이 설치되지 않은 환경에서 [모의 CLI](.github/scripts/fixture-cli.rs)를 사용한다. 일반 조회 명세와 Windows 명세를 구분해 검증한다. Windows 모의 명세에는 화면에서 쓰는 조회 7개와 제외 대상 3개, 상태·명세 명령 2개를 넣었다. 실제 게임 대조는 [Windows 확인 절차](WINDOWS_CLI_CHECK.txt)를 따른다.
+[Windows 실행 검사](.github/scripts/smoke-windows.ps1)는 게임이 설치되지 않은 환경에서 [모의 CLI](.github/scripts/fixture-cli.rs)를 사용한다. 일반 조회 명세와 Windows 명세를 구분해 검증한다. Windows 모의 명세에는 인수 없는 조회 7개, 품목 지정이 필요한 거래소 조회 2개, 제외 대상 3개, 상태·명세 명령 2개를 넣었다. 실제 게임 대조는 [Windows 확인 절차](WINDOWS_CLI_CHECK.txt)를 따른다.
 
 | 검증 대상 | 입력 | 기대 결과 |
 |---|---|---|
 | CLI 묶음 | 모의 명세에 인수 없는 조회 2개, 변경 명령, 필수 인수가 있는 명령을 포함 | 허용된 조회만 실행. 한글 원본 응답과 제외 사유 보존. 최신 동기화 번호 및 재고 CSV 유지 |
-| Windows 명세 | 검토한 31개 명령의 구조와 대조 | 조회 후보 8개, 제외 23개. 채집 대상은 묶음에서만 조회 |
+| Windows 명세 | 검토한 31개 명령의 구조와 대조 | 묶음 조회 후보 8개, 묶음에서 제외 23개. 채집 대상은 묶음에서만, 거래소 2개는 품목 지정 시에만 조회 |
+| 거래소 | 모의 원목 12데카 2개, 15데카 4개. 부족분 8개 | 확인한 6개 소계 84데카, 남은 2개 비용 미정. 상세 시세와 시각 유지 |
+| 교환 제한 | 일일 최대 5회, 2회 사용 | 3회 남음. 취소 또는 다음 초기화 후 5회 |
+| 업데이트 | 정식 릴리스와 체크섬, 교체 실패, 재시작 | 해시 불일치 거부. 원래 파일 복구와 앱이 만든 백업 정리 검사 |
 | 부가 조회 | 캐릭터 정보, 가방 무게, 진행 중·완료 작업을 모의 응답으로 제공 | 서버명만 반환하고 소수점 무게를 우선 표시. 가공 완료 건수와 남은 시간 대조. 수령 명령 제외 |
 | 표 등록과 시간 | 1회 2개 산출, 기본 120초, 2레벨 단축 10초, 목표 5개 | 미리보기 후 DB 미변경. 등록 후 3회 작업, 순차 330초, 슬롯 2개 220초 |
 | 재고 차감 | 목표 39개, 1회 2개 산출·원목 3개 사용, 세 위치 원목 56개 | 원목 60개 중 56개를 차감하고 4개 부족 |

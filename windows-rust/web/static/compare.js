@@ -25,7 +25,7 @@ function merchantQuotes(rows,kind){
     ${kind==='shop'?`<b>총 ${n(r.cost)} 골드</b>
       <small>${n(r.qty)}개당 ${n(r.price)} 골드</small>`:
     `<small>1회 획득 ${n(r.qty)}개</small>${r.materials.map(m=>`<span>${esc(m.name)} × ${n(m.needed)}
-      <small>보유 ${n(m.owned)}${m.missing?` · ${n(m.missing)}개 부족`:''}</small></span>`).join('')}`}
+      <small>${!state.id?'보유량 미확인':`보유 ${n(m.owned)}`+(m.missing&&r.affordable!==null?` · ${n(m.missing)}개 부족`:'')}</small></span>`).join('')}`}
     </div>`).join('');
 }
 function heading(title,symbol){return `<h3>${icon(symbol,18)}${title}</h3>`;}

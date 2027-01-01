@@ -1,4 +1,4 @@
-import {api,esc,icon,n,when} from './ui.js';
+import {api,esc,n,when} from './ui.js';
 
 export const marketName=name=>{
   const length=Array.from(name.trim()).length;
