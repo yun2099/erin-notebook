@@ -2,6 +2,7 @@
 //! opt in unambiguously by declaring our complete snapshot schema, no required
 //! arguments and explicit read-only semantics. Never match translated labels,
 //! guessed command names, descriptions or keywords.
+use super::catalog::Catalog;
 use crate::inventory;
 use serde_json::Value;
 
@@ -40,16 +41,7 @@ impl Plan {
                 })
         });
         let name = eligible.next()?.get("name")?.as_str()?;
-        if eligible.next().is_some()
-            || commands.iter().filter(|v| v["name"] == name).count() != 1
-            || name.is_empty()
-            || name.len() > 160
-            || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            || matches!(name, "status" | "capabilities")
-        {
+        if eligible.next().is_some() || !Catalog::parse(catalog).allows_inventory(name) {
             return None;
         }
         Some(Self {

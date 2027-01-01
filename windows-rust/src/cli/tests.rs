@@ -18,7 +18,7 @@ impl Mock {
         Ok(next)
     }
 }
-fn engine(rows: Vec<(&'static str, i32, Value)>) -> Engine {
+pub(super) fn engine(rows: Vec<(&'static str, i32, Value)>) -> Engine {
     let steps = rows
         .into_iter()
         .map(|(k, code, v)| {
@@ -43,7 +43,7 @@ fn engine(rows: Vec<(&'static str, i32, Value)>) -> Engine {
 fn catalog() -> Value {
     // Synthetic descriptor and response, not a proposed game command.
     json!({"commands":[{
-        "name":"fixture","readOnly":true, "inputSchema":{"type":"object"},
+        "name":"get_inventory","readOnly":true, "inputSchema":{"type":"object"},
         "outputSchema":{"type":"object","properties":{
             "account":{"type":"string"},"character":{"type":"string"},"server":{"type":"string"},
             "locations":{"type":"object","properties":{"bag":{"properties":{
@@ -104,9 +104,9 @@ async fn stale_schema_triggers_bounded_reload_for_status_capabilities_and_query(
         ("capabilities", 4, Value::Null),
         ("capabilities", 0, catalog()),
         ("status", 0, Value::Null),
-        ("fixture", 4, Value::Null),
+        ("get_inventory", 4, Value::Null),
         ("capabilities", 0, catalog()),
-        ("fixture", 0, stock),
+        ("get_inventory", 0, stock),
     ]);
     let payload = app.read().await.unwrap();
     assert_eq!(payload["source"], "cli");
@@ -125,7 +125,7 @@ async fn stale_command_is_not_repeated_if_it_disappears() {
     let app = engine(vec![
         ("status", 0, Value::Null),
         ("capabilities", 0, catalog()),
-        ("fixture", 4, Value::Null),
+        ("get_inventory", 4, Value::Null),
         ("capabilities", 0, json!({"commands":[]})),
     ]);
     assert!(app.read().await.is_err());
@@ -141,6 +141,9 @@ fn rejects_unconfirmed_ambiguous_or_destructive_commands_and_partial_responses()
         .is_err());
     for (key, v) in [
         ("name", json!("--help")),
+        ("name", json!("move")),
+        ("kind", json!("action")),
+        ("args", json!([{"required":true}])),
         ("readOnly", json!(false)),
         ("destructive", json!(true)),
         (
@@ -169,9 +172,9 @@ async fn http_click_refreshes_then_commits_only_complete_cli_snapshots() {
     let cli = Arc::new(engine(vec![
         ("status", 0, Value::Null),
         ("capabilities", 0, catalog()),
-        ("fixture", 0, good),
+        ("get_inventory", 0, good),
         ("status", 0, Value::Null),
-        ("fixture", 0, bad),
+        ("get_inventory", 0, bad),
         ("status", 5, Value::Null),
     ]));
     let dir = tempfile::tempdir().unwrap();

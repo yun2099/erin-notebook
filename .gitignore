@@ -15,6 +15,8 @@ dist/
 tools.json
 mcp-tools.json
 cli-capabilities.json
+cli-bundle*.json
+cli-inventory-sample*.json
 capabilities.json
 last-response.json
 MabinogiMobile_CLI.exe

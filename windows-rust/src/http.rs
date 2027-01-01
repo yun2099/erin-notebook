@@ -1,5 +1,9 @@
 //! One loopback API for the official CLI, the browser and optional imports.
-use crate::{cli::Engine, connector, exchange, inventory, server::connect};
+use crate::{
+    cli::{BundleSelection, Engine},
+    connector, exchange, inventory,
+    server::connect,
+};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
     http::{header, HeaderValue, Method, StatusCode, Uri},
@@ -114,6 +118,8 @@ pub(crate) fn router_with_cli(
         .route("/api/cli/status", get(cli_status))
         .route("/api/cli/check", post(cli_check))
         .route("/api/cli/capabilities", get(cli_capabilities))
+        .route("/api/cli/overview", get(cli_overview))
+        .route("/api/cli/bundle", post(cli_bundle))
         .route("/api/sync/cli", post(cli_sync))
         .route("/api/sync", post(sync))
         .route("/api/sync/preview", post(preview))
@@ -235,6 +241,31 @@ async fn cli_capabilities(State(app): State<App>) -> ApiResult {
         )
     })?;
     Ok(Json((*data).clone()))
+}
+
+async fn cli_overview(State(app): State<App>) -> ApiResult {
+    app.cli.overview().map(Json).map_err(Failure::invalid)
+}
+
+// Bundle requests never reach App::store. Only selection IDs are accepted.
+async fn cli_bundle(State(app): State<App>, body: Body) -> Result<Response, Failure> {
+    let selection: BundleSelection = serde_json::from_value(payload(body)?)
+        .map_err(|_| Failure::invalid("목록에서 조회할 명령을 선택하세요."))?;
+    let _guard = app.cli.syncing.try_lock().map_err(|_| {
+        Failure(
+            StatusCode::CONFLICT,
+            "다른 CLI 조회가 진행 중입니다.".into(),
+        )
+    })?;
+    let bundle = app.cli.bundle(&selection).await.map_err(Failure::invalid)?;
+    Ok((
+        [(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"cli-bundle.json\"",
+        )],
+        Json(bundle),
+    )
+        .into_response())
 }
 
 async fn cli_sync(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {

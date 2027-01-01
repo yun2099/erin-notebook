@@ -1,10 +1,15 @@
 //! Automatic, read-only connection to the locally installed official CLI.
 //! Commands share a last-response file, so only one may run at a time.
+mod bundle;
+#[cfg(test)]
+mod bundle_tests;
+mod catalog;
 mod plan;
 mod process;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use catalog::Selection as BundleSelection;
 use chrono::{SecondsFormat, Utc};
 use plan::Plan;
 use process::Reply;
@@ -198,18 +203,22 @@ impl Engine {
     }
 
     async fn refresh(&self) -> Snapshot {
+        self.refresh_with(false).await
+    }
+
+    async fn refresh_with(&self, reload: bool) -> Snapshot {
         let result = match self.discover().await {
             None => Snapshot::new(
                 "not_found",
                 r"MabinogiMobile_CLI.exe를 찾지 못했습니다. C:\Nexon\MabinogiMobile 또는 PATH를 확인하세요.",
             ),
-            Some(exe) => self.probe(&exe).await,
+            Some(exe) => self.probe(&exe, reload).await,
         };
         self.snapshot.send_replace(result.clone());
         result
     }
 
-    async fn probe(&self, exe: &Path) -> Snapshot {
+    async fn probe(&self, exe: &Path, reload: bool) -> Snapshot {
         let mut catalog = None;
         for retry in [false, true] {
             let reply = match self.call(exe, &["status".into()]).await {
@@ -239,7 +248,7 @@ impl Engine {
         if let Some(c) = catalog {
             return Snapshot::connected(exe, c);
         }
-        {
+        if !reload {
             let prev = self.snapshot.borrow();
             if prev.exe.as_deref() == Some(exe) && prev.capabilities.is_some() {
                 return Snapshot {
@@ -248,10 +257,12 @@ impl Engine {
                 };
             }
         }
-        self.snapshot.send_replace(Snapshot::new(
-            "connected",
-            "공식 CLI에 연결되어 명령 목록을 불러오고 있습니다.",
-        ));
+        if !reload {
+            self.snapshot.send_replace(Snapshot::new(
+                "connected",
+                "공식 CLI에 연결되어 명령 목록을 불러오고 있습니다.",
+            ));
+        }
         match self.load(exe).await {
             Ok(c) => Snapshot::connected(exe, c),
             Err(e) => e,

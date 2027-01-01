@@ -77,8 +77,16 @@ export function renderStock(refresh){
     button('importStock','가져오기','upload')+
     (state.id?`<a class="btn" href="/api/inventory.csv?character_id=${state.id}">${icon('download')}CSV 내보내기</a>`:
       `<button type="button" disabled title="저장한 재고가 있어야 내보낼 수 있습니다.">${icon('download')}CSV 내보내기</button>`)+
-    button('sync','가방·보관함 조회','sync','primary'))+
-    `<div class="cli-note" id="cliNote" hidden>${icon('info',17)}<span id="cliHint"></span><button type="button" class="plain" id="cliMore">연결 상태 보기 ${icon('right',14)}</button></div>
+    button('sync','재고 동기화','sync','primary'))+
+    `<section class="cli-note" id="cliNote" aria-label="공식 CLI 자료 수집">
+      <div class="cli-intro"><span class="cli-file">${icon('sheet',22)}</span>
+        <div><b>공식 CLI 명세와 조회 응답</b><p id="cliHint">연결 상태를 확인하고 있습니다.</p></div>
+      </div>
+      <div class="cli-links">
+        <button type="button" class="plain" id="masterHelp" aria-haspopup="dialog">${icon('info',16)}마스터 데이터 1회 수집</button>
+        <button type="button" id="openBundle" aria-haspopup="dialog">${icon('download')}CLI 묶음 받기</button>
+      </div>
+    </section>
     <div class="stores">${keys.map(card).join('')}</div>
     ${warn?`<p class="warn">${warn}</p>`:''}
     <section class="panel"><div class="bar"><h2>보유 재료 <span id="count" class="badge"></span></h2>

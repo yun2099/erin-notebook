@@ -42,7 +42,8 @@ async function refresh(selected=state.id){
   renderProfile();
   renderStock(refresh);
   $('#sync').onclick=()=>requestCli('read');
-  action('#cliMore',connectionDetails);
+  action('#openBundle',bundleDialog);
+  action('#masterHelp',masterHelp);
   paintStatus();
 }
 
@@ -80,15 +81,16 @@ function paintStatus(){
   const listing=connected&&!cli.capabilities_ready;
   const waiting=connected&&!listing&&!cli.inventory_ready;
   const hint=listing?(cli.message||'명령 목록 확인 중'):
-    waiting?'공식 CLI에 연결했습니다. 재고 응답 형식이 확인될 때까지 자동 조회는 대기 중입니다.':help;
+    waiting?'재고 응답 형식 확인 대기 중입니다. 묶음으로 명세와 조회 결과를 확인하세요.':
+    connected?'선택한 조회 명령의 응답과 명세를 원본 JSON 파일 하나로 받습니다.':
+    help||'연결 상태를 확인하고 있습니다.';
   $('#connection').dataset.tone=tone;
   if($('#connectionLabel').textContent!==label)$('#connectionLabel').textContent=label;
   if($('#sync')){
-    $('#cliNote').hidden=!hint;
     $('#cliNote').dataset.tone=tone;
     if($('#cliHint').textContent!==hint)$('#cliHint').textContent=hint;
     $('#sync').disabled=locked;
-    const caption=operation==='read'?'조회 중…':locked?'확인 중…':'가방·보관함 조회';
+    const caption=operation==='read'?'조회 중…':'재고 동기화';
     if($('#sync').textContent!==caption)$('#sync').innerHTML=icon('sync')+caption;
     $('#importStock').disabled=operation==='read';
     if($('#character'))$('#character').disabled=operation==='read';
@@ -98,14 +100,23 @@ function paintStatus(){
   $('#cliSummary').dataset.tone=tone;
   $('#cliName').textContent=label;
   $('#cliMessage').textContent=cli.message||help||(connected?'공식 CLI 연결을 확인했습니다.':'공식 CLI의 응답을 기다리고 있습니다.');
+  $('#checkAgain').disabled=locked;
+  $('#checkAgain').innerHTML=icon('sync')+(operation==='check'?'확인 중…':'다시 확인');
+  const ready=connected&&cli.capabilities_ready;
+  $('#capHint').hidden=ready;
+  $('#capHint').textContent=listing?'명령 목록 확인 중':cli.state==='checking'?'연결 후 명령 목록을 불러옵니다.':'게임과 커넥터를 켠 뒤 다시 확인하세요.';
+  const overview=$('#cliOverview');
+  if(overview){
+    if(!ready)overview.replaceChildren();
+    else if(!overview.firstChild)loadOverview(overview);
+    if($('#bundleFields'))$('#bundleFields').disabled=locked;
+    if($('#getBundle'))$('#getBundle').disabled=locked;
+    return;
+  }
   $('#cliChecked').textContent=cli.checked_at?new Date(cli.checked_at).toLocaleString('ko-KR'):'아직 확인되지 않음';
   $('#cliInventory').textContent=listing?'명령 목록 확인 중':waiting?'재고 응답 형식 확인 대기':connected?'조회 가능':'연결 후 확인';
-  $('#checkAgain').disabled=locked;
-  $('#checkAgain').innerHTML=icon('sync')+(locked?'확인 중…':'다시 확인');
-  $('#capHint').hidden=!!cli.capabilities_ready;
-  $('#capHint').textContent=listing?'명령 목록 확인 중':'아직 저장된 명세가 없습니다. 게임과 커넥터를 켠 뒤 다시 확인하세요.';
-  $('#capButtons').hidden=!cli.capabilities_ready;
-  if(!cli.capabilities_ready&&!$('#capData').hidden){
+  $('#capButtons').hidden=!ready;
+  if(!ready&&!$('#capData').hidden){
     $('#capData').hidden=true;
     $('#capData').textContent='';
     $('#viewCap').innerHTML=icon('sheet')+'명령 명세 보기';
@@ -118,7 +129,10 @@ async function readStatus(force=false){
   statusPending=true;
   try{
     const result=force?await api('cli/check',{}):await api('cli/status');
-    if(version===statusVersion&&!stopped)cli=result;
+    if(version===statusVersion&&!stopped){
+      cli=result;
+      if(force)$('#cliOverview')?.replaceChildren();
+    }
   }catch(e){
     if(version===statusVersion&&!stopped)cli={state:'error',message:e.message};
   }finally{
@@ -126,23 +140,168 @@ async function readStatus(force=false){
   }
 }
 
-function connectionDetails(){
-  modal('공식 CLI 자동 연결',`<div id="cliPanel">
+function masterHelp(){
+  modal('마스터 데이터 1회 수집',`
+    <span class="tag">명세 확인 대기</span>
+    <p>v0.2.1에서는 공식 CLI가 제공하는 명령과 조회 응답을 파일로 확인할 수 있습니다. 마스터 데이터의 자동 등록은 지원 범위를 확인한 뒤 추가할 예정입니다.</p>
+    <dl class="scope-list">
+      <dt>${icon('bag')}재고 동기화</dt>
+      <dd>가방·개인보관함·공용보관함의 재료와 골드처럼 수시로 바뀌는 정보를 대상으로 합니다. 현재는 응답 형식이 확인된 재고만 동기화합니다.</dd>
+      <dt>${icon('sheet')}마스터 데이터 1회 수집</dt>
+      <dd>가공 레시피, 물물교환 조건, 골드 상점의 가격과 구매 한도가 대상입니다. 실제 조회 가능 여부는 CLI 명세와 응답에서 확인해야 합니다.</dd>
+    </dl>
+    <div class="end">${button('masterBundle','CLI 묶음 받기','download','primary')}</div>`);
+  action('#masterBundle',bundleDialog);
+}
+
+function connectionDetails(){showCli(false);}
+function bundleDialog(){showCli(true);}
+
+function showCli(bundle){
+  modal(bundle?'CLI 묶음 받기':'공식 CLI 자동 연결',`<div id="cliPanel">
     <div class="cli-summary" id="cliSummary"><b id="cliName"></b>${button('checkAgain','다시 확인','sync')}</div>
     <p id="cliMessage"></p>
-    <dl class="cli-details"><dt>마지막 확인</dt><dd id="cliChecked"></dd><dt>가방·보관함 조회</dt><dd id="cliInventory"></dd></dl>
-    <h3>지원 명령 명세</h3>
     <p id="capHint"></p>
-    <div id="capButtons" hidden>
-      <p>마지막으로 받은 원본 JSON에는 게임 계정이나 캐릭터 정보가 포함될 수 있습니다. 공유 전에 개인 정보를 확인하세요.</p>
-      <div class="actions">${button('viewCap','명령 명세 보기','sheet')}${button('saveCap','JSON 파일 받기','download')}</div>
-    </div>
-    <pre id="capData" tabindex="0" aria-label="지원 명령 원본" hidden></pre>
+    ${bundle?'<div id="cliOverview"></div><p id="bundleResult" role="status" hidden></p>':`
+      <dl class="cli-details"><dt>마지막 확인</dt><dd id="cliChecked"></dd><dt>재고 동기화</dt><dd id="cliInventory"></dd></dl>
+      <h3>조회 명령과 원본 응답</h3>
+      <p>조회할 명령을 고르면 CLI 명세와 응답을 파일 하나로 받을 수 있습니다.</p>
+      ${button('bundleDetails','CLI 묶음 받기','download','primary')}
+      <div id="capButtons" hidden>
+        <h3>원본 명세</h3>
+        <p>명세에 계정이나 캐릭터 정보가 포함될 수 있습니다. 공유 전에 개인 정보를 확인하세요.</p>
+        <div class="actions">${button('viewCap','명령 명세 보기','sheet')}${button('saveCap','명세 파일 받기','download')}</div>
+      </div>
+      <pre id="capData" tabindex="0" aria-label="지원 명령 원본" hidden></pre>`}
   </div>`);
   $('#checkAgain').onclick=()=>requestCli('check');
-  action('#viewCap',()=>capabilities(false));
-  action('#saveCap',()=>capabilities(true));
+  if(!bundle){
+    action('#bundleDetails',bundleDialog);
+    action('#viewCap',()=>capabilities(false));
+    action('#saveCap',()=>capabilities(true));
+  }
   paintStatus();
+}
+
+function commandGroups(groups){
+  const seen=new Set();
+  return groups.map(group=>{
+    const commands=group.commands.filter(command=>{
+      if(!command.id||typeof command.id!=='string'||seen.has(command.id))return false;
+      seen.add(command.id);
+      return true;
+    });
+    if(!commands.length)return '';
+    return `<div class="command-group"><dt>${esc(group.label)}</dt><dd><ul>
+      ${commands.map(c=>`<li><label><input type="checkbox" name="command" value="${esc(c.id)}" checked><code>${esc(c.name)}</code></label></li>`).join('')}
+    </ul></dd></div>`;
+  }).join('');
+}
+
+async function loadOverview(root){
+  root.innerHTML='<p role="status">조회 명령을 불러오는 중입니다.</p>';
+  const loading=root.firstChild;
+  try{
+    const overview=await api('cli/overview');
+    // A new dialog or an explicit check supersedes any pending request.
+    if(!loading.isConnected||!dialog.open||!cli.capabilities_ready)return;
+    if(!overview||typeof overview.revision!=='string'||!Array.isArray(overview.groups)){
+      throw Error('조회 명령 목록의 형식을 확인할 수 없습니다.');
+    }
+    const groups=commandGroups(overview.groups);
+    root.innerHTML=`
+      <fieldset id="bundleFields">
+        <legend>조회 전용 명령</legend>
+        <div class="bundle-picker">
+          <span id="selectionCount" aria-live="polite"></span>
+          ${groups?`<div>${button('selectAll','전체 선택','','plain')}${button('selectNone','전체 해제','','plain')}</div>`:''}
+        </div>
+        ${groups?`<div class="command-list"><dl>${groups}</dl></div>`:
+          '<p>실행 가능한 조회 명령이 없습니다. 명령 명세만 받을 수 있습니다.</p>'}
+      </fieldset>
+      <p class="bundle-meta">목록에서 선택한 명령만 실행합니다. 실행 대상에서 제외된 명령은 ${esc(overview.skipped_count)}개입니다.</p>
+      <div class="bundle-warning">${icon('info',18)}<span>
+        <b>원본에 개인 식별값, 토큰, 실제 수량이 포함될 수 있습니다.</b>
+        공유 전 파일을 열어 민감한 정보를 삭제하세요. 이 앱은 묶음을 서버에 따로 저장하거나 외부로 전송하지 않습니다.
+      </span></div>
+      <div class="end">${button('getBundle','cli-bundle.json 받기','download','primary')}</div>`;
+    const fields=$('#bundleFields',root);
+    const boxes=[...fields.querySelectorAll('input[name=command]')];
+    const selected=()=>boxes.filter(box=>box.checked).map(box=>box.value);
+    const update=()=>{
+      const count=selected().length;
+      $('#selectionCount',root).textContent=count?`${boxes.length}개 중 ${count}개 선택`:'0개 선택 · 명세만 받기';
+      $('#bundleResult').hidden=true;
+    };
+    if(boxes.length){
+      for(const [id,on] of [['#selectAll',true],['#selectNone',false]]){
+        action(id,()=>{boxes.forEach(box=>box.checked=on);update();});
+      }
+    }
+    fields.onchange=update;
+    update();
+    const save=$('#getBundle',root);
+    fields.disabled=save.disabled=!!(operation||cli.busy);
+    save.onclick=e=>{
+      if(e.detail>1)return;
+      return downloadBundle(save,{revision:overview.revision,ids:selected()});
+    };
+  }catch(e){
+    if(!loading.isConnected||!dialog.open)return;
+    loading.className='bad';
+    loading.textContent=e.message;
+    root.insertAdjacentHTML('beforeend',button('retryOverview','조회 명령 다시 불러오기','sync'));
+    action('#retryOverview',()=>loadOverview(root));
+  }
+}
+
+function saveJSON(blob,filename){
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download=filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+
+async function downloadBundle(save,selection){
+  if(operation||cli.busy||!cli.capabilities_ready||cli.state!=='connected')return;
+  operation='bundle';
+  // Don't let a stale status poll discard a selection while its response is in flight.
+  statusVersion++;
+  statusPending=false;
+  const message=$('#bundleResult');
+  message.hidden=true;
+  $('#err').hidden=true;
+  save.innerHTML=icon('clock')+'묶음을 준비하는 중…';
+  paintStatus();
+  try{
+    const res=await fetch('/api/cli/bundle',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)
+    }).catch(()=>{throw Error('로컬 서버에 연결할 수 없습니다.');});
+    if(!res.ok)throw Error((await res.json().catch(()=>null))?.detail||'CLI 묶음을 받지 못했습니다. 다시 확인해 주세요.');
+    // Inspect only aggregate counts. The downloaded bytes are the server's original JSON.
+    const file=await res.blob();
+    const data=await file.text().then(JSON.parse).catch(()=>null);
+    if(!data||!Object.hasOwn(data,'capabilities')||!Array.isArray(data.results)||!Array.isArray(data.skipped)){
+      throw Error('CLI 묶음의 JSON 응답 형식을 확인할 수 없습니다.');
+    }
+    const succeeded=data.results.filter(r=>r?.ok===true).length;
+    const failed=data.results.length-succeeded;
+    saveJSON(file,'cli-bundle.json');
+    message.className=failed?'bundle-partial':'bundle-saved';
+    message.textContent=`다운로드 시작 · 조회 성공 ${succeeded}건 · 실패 ${failed}건 · 제외 ${data.skipped.length}건`;
+  }catch(e){
+    message.className='bad';
+    message.textContent=e.message;
+  }finally{
+    operation='';
+    message.hidden=false;
+    if(dialog.open&&save.isConnected)message.scrollIntoView({block:'nearest'});
+    else toast(message.textContent);
+    save.innerHTML=icon('download')+'cli-bundle.json 받기';
+    paintStatus();
+    if(!stopped)readStatus();
+  }
 }
 
 async function capabilities(download){
@@ -158,11 +317,7 @@ async function capabilities(download){
   const blob=await res.blob();
   if(!box.isConnected||!dialog.open||!cli.capabilities_ready)return;
   if(download){
-    const link=document.createElement('a');
-    link.href=URL.createObjectURL(blob);
-    link.download='cli-capabilities.json';
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    saveJSON(blob,'cli-capabilities.json');
   }else{
     box.textContent=await blob.text();
     if(!box.isConnected||!dialog.open||!cli.capabilities_ready)return;

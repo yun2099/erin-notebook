@@ -82,6 +82,89 @@ function Stop-PortableServer($app, $baseUrl) {
     if (Test-Path -LiteralPath $endpoint) { throw 'Shutdown did not remove the endpoint file.' }
 }
 
+function Assert-FixtureCapabilities($Manifest) {
+    # Compare fields by name, independent of JSON key and command ordering.
+    $expected = @('status', 'capabilities', 'get_inventory', 'get_shop', 'start_crafting', 'get_recipe')
+    if ($Manifest.commands.Count -ne $expected.Count) { throw 'Unexpected CLI command count.' }
+    foreach ($name in $expected) {
+        $found = @($Manifest.commands | Where-Object { $_.name -ceq $name })
+        if ($found.Count -ne 1) { throw "Missing or repeated CLI declaration for $name." }
+        $command = $found[0]
+        if ($name -in 'status', 'capabilities') { continue }
+        if ($command.readOnly -isnot [bool] -or $command.readOnly -ne ($name -cne 'start_crafting')) {
+            throw "The read-only declaration changed for $name."
+        }
+        if ($command.readOnly -and $command.inputSchema.type -cne 'object') {
+            throw "The input schema changed for $name."
+        }
+        if ($name -ceq 'get_recipe' -and ($command.inputSchema.required -join ',') -cne 'id') {
+            throw 'The required recipe argument is missing.'
+        }
+    }
+}
+
+function Test-CliBundle($baseUrl, $post, $logFile) {
+    $overview = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/overview"
+    $commands = @($overview.groups | ForEach-Object { $_.commands })
+    $ids = @(foreach ($name in 'get_inventory', 'get_shop') {
+        $matchesByName = @($commands | Where-Object { $_.name -ceq $name })
+        if ($matchesByName.Count -ne 1 -or !$matchesByName[0].id) {
+            throw "Missing or ambiguous command ID for $name."
+        }
+        $matchesByName[0].id
+    })
+    if (!$overview.revision -or $commands.Count -ne 2 -or $ids[0] -ceq $ids[1] -or
+        $overview.skipped_count -lt 2 -or @($overview.groups | Where-Object { !$_.label }).Count) {
+        throw 'The CLI overview must identify eligible reads and report excluded commands.'
+    }
+
+    # Save the download under the isolated test root, outside the artifact directory.
+    $before = @(Get-Content -LiteralPath $logFile)
+    if (@($before | Where-Object { $_ -cnotin 'status', 'capabilities' }).Count) {
+        throw 'Listing the commands must not execute them.'
+    }
+    $selection = @{ revision = $overview.revision; ids = $ids } | ConvertTo-Json -Compress
+    $file = Join-Path $root '조회 원본.json'
+    Invoke-WebRequest @http @post -Uri "$baseUrl/api/cli/bundle" -Body $selection -OutFile $file
+    $bundle = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($file))
+    Assert-FixtureCapabilities $bundle.capabilities
+    $reads = @($bundle.results | Where-Object { $_.ok -eq $true })
+    $inventoryRead = @($reads | Where-Object { $_.name -ceq 'get_inventory' })
+    $shopRead = @($reads | Where-Object { $_.name -ceq 'get_shop' })
+    if ($bundle.results.Count -ne 2 -or $inventoryRead.Count -ne 1 -or $shopRead.Count -ne 1) {
+        throw 'The bundle must contain both selected reads exactly once.'
+    }
+    $bag = $inventoryRead[0].response
+    $shop = $shopRead[0].response
+    if ($bag.character -cne '가상 캐릭터' -or $bag.items.Count -ne 3 -or
+        ($bag.items.name -join ',') -cne '철광석,양털,붉은 통나무' -or
+        ($bag.items.qty -join ',') -cne '27,42,113' -or
+        $bag.items[2].details.grade -cne '고급' -or $bag.items[2].details.bound -ne $false -or
+        $shop.shop -cne '가상 잡화점' -or $shop.offers.Count -ne 1 -or
+        $shop.offers[0].name -cne '도토리' -or $shop.offers[0].gold -ne 70) {
+        throw 'Downloaded responses do not preserve the full Korean fixture data.'
+    }
+    foreach ($excluded in 'start_crafting', 'get_recipe') {
+        $reasons = @($bundle.skipped | Where-Object { $_.name -ceq $excluded -and $_.reason })
+        if (!$reasons.Count) { throw "No reason for skipping $excluded." }
+    }
+    $after = @(Get-Content -LiteralPath $logFile)
+    $refreshes = @($after | Where-Object { $_ -ceq 'capabilities' }).Count -
+                 @($before | Where-Object { $_ -ceq 'capabilities' }).Count
+    if ($refreshes -ne 1) { throw 'A bundle request must refresh capabilities once.' }
+
+    # Even a valid ID mixed with an untrusted name must fail before any read.
+    foreach ($invalid in 'start_crafting', 'get_recipe', 'status', 'unknown_command') {
+        $invalidSelection = @{ revision = $overview.revision; ids = @($ids[0], $invalid) } | ConvertTo-Json -Compress
+        $denied = Invoke-WebRequest @http @post -Uri "$baseUrl/api/cli/bundle" -Body $invalidSelection -SkipHttpErrorCheck
+        if ($denied.StatusCode -ne 422) { throw "The bundle accepted an invalid selection for $invalid." }
+    }
+    $calls = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -cnotin 'status', 'capabilities' })
+    if ($calls.Count -ne 2 -or $calls -cnotcontains 'get_inventory' -or $calls -cnotcontains 'get_shop') {
+        throw 'A CLI read was repeated or an unauthorized command was attempted.'
+    }
+}
+
 # The test directory contains only the executable when the application starts.
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
@@ -182,11 +265,8 @@ try {
             throw 'Expected automatic CLI connection with capabilities and no inventory schema.'
         }
 
-        $expected = '{"commands":[{"name":"status"},{"name":"capabilities"}]}'
         $caps = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/capabilities"
-        if ((ConvertTo-Json -InputObject $caps -Compress -Depth 6) -cne $expected) {
-            throw 'The CLI capabilities API did not return the original JSON.'
-        }
+        Assert-FixtureCapabilities $caps
         $before = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -ceq 'status' }).Count
         $checked = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/check" -Body '{}'
         $after = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -ceq 'status' }).Count
@@ -195,9 +275,7 @@ try {
             throw 'Unexpected status after a forced CLI check.'
         }
         $cached = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/capabilities"
-        if ((ConvertTo-Json -InputObject $cached -Compress -Depth 6) -cne $expected) {
-            throw 'The cached capabilities changed during a status refresh.'
-        }
+        Assert-FixtureCapabilities $cached
 
         $blocked = Invoke-WebRequest @http @post -Uri "$baseUrl/api/sync/cli" -Body '{}' -SkipHttpErrorCheck
         if ($blocked.StatusCode -ne 422) { throw 'Inventory sync without a CLI schema must return HTTP 422.' }
@@ -211,8 +289,20 @@ try {
             $calls -ccontains 'unexpected') {
             throw 'Expected refreshed status, one cached capabilities call and no other CLI commands.'
         }
+        # Check the exported contents as well as the latest snapshot ID.
+        $inventoryUrl = "$baseUrl/api/inventory.csv?$query"
+        Invoke-WebRequest @http -Uri $inventoryUrl -OutFile $csvFile
+        $stockHash = (Get-FileHash -LiteralPath $csvFile -Algorithm SHA256).Hash
+        Test-CliBundle $baseUrl $post $logFile
+        Invoke-WebRequest @http -Uri $inventoryUrl -OutFile $csvFile
+        $afterBundle = Invoke-RestMethod @http -Uri "$baseUrl/api/session"
+        if ($afterBundle.characters.Count -ne 1 -or $afterBundle.latest.id -ne $retry.run_id -or
+            $afterBundle.latest.character_id -ne $retry.character_id -or
+            (Get-FileHash -LiteralPath $csvFile -Algorithm SHA256).Hash -cne $stockHash) {
+            throw 'The read-only bundle changed stored inventory.'
+        }
         Stop-PortableServer $app $baseUrl
-        Write-Host 'Automatic CLI discovery and inventory guard smoke test passed.'
+        Write-Host 'Automatic CLI discovery, read-only bundle and inventory guard smoke tests passed.'
     }
 } finally {
     if ($null -ne $listener) { $listener.Stop() }
