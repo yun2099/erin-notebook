@@ -1,0 +1,179 @@
+{
+  "$defs": {
+    "LocationPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "items": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/StockItem"
+              },
+              "maxItems": 50000,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Items"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "complete"
+      ],
+      "title": "LocationPayload",
+      "type": "object"
+    },
+    "StockItem": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "qty": {
+          "maximum": 1000000000000,
+          "minimum": 0,
+          "title": "Qty",
+          "type": "integer"
+        },
+        "external_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Id"
+        },
+        "variant": {
+          "default": "",
+          "maxLength": 160,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "title": "Variant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "qty"
+      ],
+      "title": "StockItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Local transfer format. No game-specific schema is assumed here.",
+  "properties": {
+    "account": {
+      "maxLength": 160,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+      "title": "Account",
+      "type": "string"
+    },
+    "server": {
+      "maxLength": 160,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+      "title": "Server",
+      "type": "string"
+    },
+    "character": {
+      "maxLength": 160,
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+      "title": "Character",
+      "type": "string"
+    },
+    "source": {
+      "default": "mcp",
+      "enum": [
+        "mcp",
+        "manual",
+        "csv"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "captured_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Captured At"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    },
+    "locations": {
+      "additionalProperties": {
+        "$ref": "#/$defs/LocationPayload"
+      },
+      "minProperties": 1,
+      "propertyNames": {
+        "enum": [
+          "bag",
+          "personal",
+          "shared"
+        ]
+      },
+      "title": "Locations",
+      "type": "object"
+    }
+  },
+  "required": [
+    "account",
+    "server",
+    "character",
+    "locations"
+  ],
+  "title": "SyncPayload",
+  "type": "object"
+}

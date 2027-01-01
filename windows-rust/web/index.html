@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#22634e">
+  <title>에린 수첩 · 재고 관리</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body id="stock">
+<header class="site-head">
+  <div class="wrap topbar">
+    <a class="brand" href="#stock"><img src="/static/logo.svg" width="40" height="40" alt="">에린 수첩</a>
+    <nav aria-label="메인 메뉴">
+      <a href="#stock" aria-current="page">재고 관리</a>
+      <button type="button" id="connection" aria-haspopup="dialog">MCP 연결 <span class="session-port" id="port"></span></button>
+    </nav>
+    <div class="utilities">
+      <div id="profile"></div>
+      <button type="button" class="plain" id="shutdown" aria-haspopup="dialog">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2v10M6 5.5a9 9 0 1 0 12 0"/></svg>종료
+      </button>
+    </div>
+  </div>
+</header>
+<main class="wrap" id="app" aria-live="polite"><p>로컬 재고를 확인하고 있습니다.</p></main>
+<footer class="wrap"><span>에린 수첩</span>개인용 재고 관리 도구 <span class="local">SQLite · 이 기기에 저장</span></footer>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

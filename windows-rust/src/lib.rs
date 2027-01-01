@@ -1,0 +1,7 @@
+//! UI-independent inventory service for the local browser application.
+mod connector;
+pub mod exchange;
+pub mod http;
+pub mod inventory;
+mod server;
+pub use server::{listen, serve, storage_dir, Instance};

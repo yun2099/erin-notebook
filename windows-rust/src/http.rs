@@ -1,0 +1,286 @@
+//! One loopback API for the browser, an AI-tool JSON push, and MCP reads.
+use crate::{connector, exchange, inventory, server::connect};
+use axum::{
+    extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
+    http::{header, HeaderValue, Method, StatusCode, Uri},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use rusqlite::{Connection, OptionalExtension};
+use rust_embed::RustEmbed;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::{watch, Mutex};
+
+#[derive(RustEmbed)]
+#[folder = "web/"]
+struct Assets;
+
+#[derive(Clone)]
+struct App {
+    path: PathBuf,
+    config: PathBuf,
+    stop: watch::Sender<bool>,
+    connector_lock: Arc<Mutex<()>>,
+}
+
+impl App {
+    async fn database<T: Send + 'static>(
+        &self,
+        task: impl FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut db = connect(&path).map_err(Failure::internal)?;
+            task(&mut db).map_err(Failure::invalid)
+        })
+        .await
+        .map_err(|_| Failure::internal("DB 작업을 마치지 못했습니다."))?
+    }
+    async fn store(&self, payload: Value) -> ApiResult {
+        Ok(Json(
+            self.database(move |db| inventory::sync(db, &payload))
+                .await?,
+        ))
+    }
+
+    async fn mcp(&self, read: bool) -> Result<Value, Failure> {
+        let _guard = self.connector_lock.try_lock().map_err(|_| {
+            Failure(
+                StatusCode::CONFLICT,
+                "공식 커넥터 조회가 이미 진행 중입니다.".into(),
+            )
+        })?;
+        connector::request(&self.config, read)
+            .await
+            .map_err(Failure::invalid)
+    }
+}
+
+struct Failure(StatusCode, String);
+impl Failure {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+    }
+    fn internal(message: impl Into<String>) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, message.into())
+    }
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"detail":self.1}))).into_response()
+    }
+}
+type ApiResult = Result<Json<Value>, Failure>;
+type Body = Result<Json<Value>, JsonRejection>;
+
+fn payload(body: Body) -> Result<Value, Failure> {
+    body.map(|Json(value)| value).map_err(|e| {
+        Failure(
+            e.status(),
+            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                "입력 용량은 최대 32 MiB입니다."
+            } else {
+                "JSON 본문의 형식을 확인하세요."
+            }
+            .into(),
+        )
+    })
+}
+
+pub fn router(path: PathBuf, port: u16, stop: watch::Sender<bool>) -> Router {
+    let app = App {
+        config: path.with_file_name("connector.json"),
+        path,
+        stop,
+        connector_lock: Arc::new(Mutex::new(())),
+    };
+    Router::new()
+        .route("/api/session", get(session))
+        .route("/api/sync", post(sync))
+        .route("/api/sync/preview", post(preview))
+        .route("/api/sync/csv", post(csv_preview))
+        .route("/api/mcp/tools", post(tools))
+        .route("/api/sync/direct", post(direct))
+        .route("/api/inventory", get(stock))
+        .route("/api/history", get(history))
+        .route("/api/inventory.csv", get(export))
+        .route("/api/shutdown", post(shutdown))
+        .fallback(get(asset))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(port, local_only))
+        .with_state(app)
+}
+
+async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let authority = req.uri().authority().map(|a| a.as_str()).unwrap_or(host);
+    let origin = req.headers().get(header::ORIGIN);
+    if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
+        || authority != host
+        || origin.is_some_and(|o| o.as_bytes() != format!("http://{host}").as_bytes())
+    {
+        return Failure(StatusCode::FORBIDDEN, "로컬 앱에서 요청해 주세요.".into()).into_response();
+    }
+    if req.method() == Method::POST
+        && !req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+    {
+        return Failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "application/json 본문이 필요합니다.".into(),
+        )
+        .into_response();
+    }
+    let mut response = next.run(req).await;
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+    response
+}
+
+async fn asset(uri: Uri) -> Response {
+    let name = if uri.path() == "/" {
+        "index.html"
+    } else {
+        uri.path().trim_start_matches('/')
+    };
+    let mime = match name.rsplit('.').next() {
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("html") => "text/html; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match Assets::get(name) {
+        Some(file) => ([(header::CONTENT_TYPE, mime)], file.data.into_owned()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn session(State(app): State<App>) -> ApiResult {
+    let path = app.config.clone();
+    let data=app.database(move|db|{
+        let (connected,direct)=connector::availability(&path);
+        let tx=db.transaction().map_err(|_|"재고 상태를 조회하지 못했습니다.")?;
+        let latest=tx.query_row("SELECT id,character_id FROM sync_runs ORDER BY id DESC LIMIT 1",[],|r|
+            Ok(json!({"id":r.get::<_,i64>(0)?,"character_id":r.get::<_,i64>(1)?})))
+            .optional().map_err(|_|"최근 동기화 기록을 확인하지 못했습니다.")?;
+        let characters=inventory::characters(&tx)?;
+        Ok(json!({"characters":characters,"latest":latest,"connected":connected,"direct":direct}))
+    }).await?;
+    Ok(Json(data))
+}
+
+async fn sync(State(app): State<App>, body: Body) -> ApiResult {
+    app.store(payload(body)?).await
+}
+async fn preview(body: Body) -> ApiResult {
+    let value = payload(body)?;
+    inventory::validate(&value).map_err(Failure::invalid)?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sheet {
+    account: String,
+    server: String,
+    character: String,
+    text: String,
+}
+
+async fn csv_preview(body: Body) -> ApiResult {
+    let s: Sheet = serde_json::from_value(payload(body)?)
+        .map_err(|_| Failure::invalid("계정 별칭, 서버, 캐릭터와 표가 필요합니다."))?;
+    let value = tokio::task::spawn_blocking(move || {
+        exchange::parse_csv(&s.text, &s.account, &s.server, &s.character)
+    })
+    .await
+    .map_err(|_| Failure::internal("표를 읽지 못했습니다."))?
+    .map_err(Failure::invalid)?;
+    inventory::validate(&value).map_err(Failure::invalid)?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct Selection {
+    character_id: i64,
+    run_id: Option<i64>,
+}
+async fn stock(State(app): State<App>, Query(s): Query<Selection>) -> ApiResult {
+    Ok(Json(
+        app.database(move |db| inventory::inventory(db, s.character_id, s.run_id))
+            .await?,
+    ))
+}
+async fn history(State(app): State<App>, Query(s): Query<Selection>) -> ApiResult {
+    Ok(Json(
+        app.database(move |db| inventory::history(db, s.character_id))
+            .await?,
+    ))
+}
+async fn export(State(app): State<App>, Query(s): Query<Selection>) -> Result<Response, Failure> {
+    let bytes = app
+        .database(move |db| {
+            let profiles = inventory::characters(db)?;
+            let owner = profiles
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["id"] == s.character_id))
+                .ok_or("캐릭터를 찾을 수 없습니다.")?;
+            let stock = inventory::inventory(db, s.character_id, s.run_id)?;
+            exchange::export_csv(owner, &stock)
+        })
+        .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"inventory.csv\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+// No requests from the browser can specify a process, URL, or arbitrary tool.
+async fn tools(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    Ok(Json(app.mcp(false).await?))
+}
+async fn direct(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    app.store(app.mcp(true).await?).await
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+async fn shutdown(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    let _ = app.stop.send(true);
+    Ok(Json(json!({"status":"stopping"})))
+}

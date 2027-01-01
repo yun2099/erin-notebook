@@ -1,0 +1,136 @@
+name: Build Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.verified.outputs.commit }}
+      sha256: ${{ steps.verified.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustc -vV
+          rustup show active-toolchain
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Test release build
+        run: cargo test --release --locked --workspace --target x86_64-pc-windows-msvc
+
+      - name: Build standalone executable
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin erin-notebook
+
+      - name: Verify portable startup and inventory sync
+        run: ./.github/scripts/smoke-windows.ps1
+
+      - name: Record the tested commit and executable checksum
+        id: verified
+        run: |
+          $file = 'target/x86_64-pc-windows-msvc/release/erin-notebook.exe'
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+          "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+          "erin-notebook.exe SHA-256 · $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload verified executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: erin-notebook-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/erin-notebook.exe
+          if-no-files-found: error
+
+  release:
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: erin-release-${{ github.ref_type == 'tag' && github.ref || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Download this run's tested executable
+        uses: actions/download-artifact@v8
+        with:
+          name: erin-notebook-windows-x64
+          path: verified
+
+      - name: Verify the exact Windows build
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.windows.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          actual=$(sha256sum verified/erin-notebook.exe | cut -d ' ' -f 1)
+          if [[ "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo 'The downloaded executable does not match the tested file.' >&2
+            exit 1
+          fi
+
+      - name: Publish erin-notebook.exe to GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_COMMIT: ${{ needs.windows.outputs.commit }}
+          SHA256: ${{ needs.windows.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          file=verified/erin-notebook.exe
+          [[ "$BUILD_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            [[ "$tag" != -* ]]
+            # Resolve annotated and lightweight tags, including names containing slashes.
+            ref=$(jq -rn --arg ref "refs/tags/$tag" '$ref | @uri')
+            current=$(gh api "repos/$GH_REPO/commits/$ref" --jq .sha)
+            if [[ "$current" != "$BUILD_COMMIT" ]]; then
+              echo 'The tag changed after checkout. Refusing to publish another commit.' >&2
+              exit 1
+            fi
+            tag_options=(--verify-tag)
+          else
+            # A branch dispatch always publishes the commit built by this run.
+            tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            tag_options=(--target "$BUILD_COMMIT")
+          fi
+
+          if existing=$(gh release view "$tag" --json assets,url); then
+            if jq -e '.assets[] | select(.name == "erin-notebook.exe")' <<< "$existing" >/dev/null; then
+              # Never delete or replace a previously distributed binary on a rerun.
+              gh release download "$tag" --pattern erin-notebook.exe --dir published
+              if ! cmp -s "$file" published/erin-notebook.exe; then
+                echo 'A different executable already exists. Publish under a new tag.' >&2
+                exit 1
+              fi
+            else
+              gh release upload "$tag" "$file"
+            fi
+            url=$(jq -r .url <<< "$existing")
+          else
+            notes=$(printf 'Windows 10/11 x64 · erin-notebook.exe\n\nCommit %s\n\nSHA-256 %s' "$BUILD_COMMIT" "$SHA256")
+            url=$(gh release create "$tag" "$file" "${tag_options[@]}" \
+              --title "에린 수첩 · $tag" --notes "$notes")
+          fi
+          printf 'GitHub Release · %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
