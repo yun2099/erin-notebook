@@ -76,7 +76,7 @@ fn incomplete(v: &Value) -> bool {
 
 // Accept direct JSON and common CLI envelopes. Check every wrapper before
 // walking down to avoid accepting stale inner rows from a failed request.
-fn extract(mut v: Value, command: &str) -> Result<Value, String> {
+pub(super) fn extract(mut v: Value, command: &str) -> Result<Value, String> {
     let mut total = None;
     for _ in 0..6 {
         if v.is_null()
@@ -122,6 +122,8 @@ fn extract(mut v: Value, command: &str) -> Result<Value, String> {
             return Err(format!("{command} 응답의 명령 이름이 다릅니다."));
         }
         let is_payload = match command {
+            super::market::PRICES => v.get("Results").is_some(),
+            super::market::DETAIL => v.get("PriceTiers").is_some(),
             "get_altering_works" => v.get("works").is_some(),
             "get_my_info" => v.get("RealmName").is_some(),
             "get_inventory" => {
@@ -185,7 +187,7 @@ fn rows(v: &Value) -> Option<&[Value]> {
     Some(rows)
 }
 
-fn quantity(v: &Value) -> Option<i64> {
+pub(super) fn quantity(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| {
             let s = v.as_str()?;
@@ -207,7 +209,7 @@ fn gold(v: &Value) -> Option<i64> {
     matched.next().is_none().then_some(amount)
 }
 
-fn label(v: &Value) -> Option<&str> {
+pub(super) fn label(v: &Value) -> Option<&str> {
     v.as_str()
         .filter(|s| s.chars().count() <= 160 && !s.chars().any(char::is_control))
         .map(str::trim)

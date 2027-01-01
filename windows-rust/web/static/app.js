@@ -2,12 +2,14 @@ import {$,action,api,button,dialog,error,esc,field,icon,modal,run,state,toast} f
 import {openMaster,paintMaster} from './master.js';
 import {renderStock,resetFilters,syncDialog} from './stock.js';
 import {renderRecipes} from './recipes.js';
+import {renderSupply} from './supply.js';
+import {setupUpdates} from './update.js';
 import {renderPlanner} from './planner.js';
 import {showWorks,checkBag,fillRealm} from './life.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
 let selectedRecipe=null;
-const page=()=>['#recipes','#planner'].includes(location.hash)?location.hash:'#stock';
+const page=()=>['#recipes','#planner','#supply'].includes(location.hash)?location.hash:'#stock';
 function showMaster(){
   openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
   paintStatus();
@@ -68,6 +70,10 @@ async function refresh(selected=state.id){
       link.setAttribute('aria-current','page');
       document.title='에린 수첩 · '+link.textContent;
     }else link.removeAttribute('aria-current');
+  }
+  if(section==='#supply'){
+    await renderSupply();
+    return;
   }
   if(section==='#recipes'){
     await renderRecipes({openMaster:showMaster,openPlanner});
@@ -491,4 +497,17 @@ function navigate(){
   refresh().catch(e=>{$('#app').textContent='로컬 앱을 불러오지 못했습니다. '+e.message;});
 }
 window.addEventListener('hashchange',navigate);
+setupUpdates({
+    idle:()=>!stopped&&!operation&&!cli.busy&&!dialog.open&&!profileChanging(),
+    lock:on=>{operation=on?'update':'';paintStatus();},
+    restarting:()=>{
+      stopped=true;
+      revision++;
+      clearInterval(poll);
+      clearInterval(statusPoll);
+      if(dialog.open)dialog.close();
+      $('.site-head').hidden=true;
+      $('#app').innerHTML='<section class="panel stopped"><h1>업데이트를 설치했습니다</h1><p>새 버전을 실행하고 있습니다. 이 탭을 닫아도 됩니다.</p></section>';
+    }
+});
 navigate();

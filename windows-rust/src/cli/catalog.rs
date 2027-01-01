@@ -37,6 +37,8 @@ pub(super) struct Catalog {
     revision: String,
     pub reads: Vec<Read>,
     pub skipped: Vec<Value>,
+    // Parameterized market lookups can never be selected in a zero-argument bundle.
+    market: BTreeMap<String, String>,
 }
 
 fn key(s: &str) -> String {
@@ -584,6 +586,7 @@ impl Catalog {
         }
         let mut reads = vec![];
         let mut skipped = vec![];
+        let mut market = BTreeMap::new();
         for entry in all {
             let name = entry.name;
             let official = entry.spec.get("Command").is_some();
@@ -601,6 +604,10 @@ impl Catalog {
                 Some("명령 이름이 중복되거나 서로 다릅니다.")
             } else if access == Group::Action || (!official && access != Group::Query) {
                 Some("조회 전용임을 확인하지 못했거나 변경 권한이 있습니다.")
+            } else if official && super::market::is_reviewed(name, entry.spec) {
+                let revision = Sha256::digest(entry.spec.to_string());
+                market.insert(name.to_owned(), format!("{revision:x}"));
+                Some("거래소 화면에서 품목을 지정해 조회할 수 있습니다.")
             } else if !accepts_no_args(entry.spec) {
                 Some("필수 인수가 있거나 인수 명세를 확인할 수 없습니다.")
             } else if let Some(topic) = topic {
@@ -631,7 +638,12 @@ impl Catalog {
             revision: format!("{:x}", hash.finalize()),
             reads,
             skipped,
+            market,
         }
+    }
+
+    pub fn market_revision(&self, name: &str) -> Option<&str> {
+        self.market.get(name).map(String::as_str)
     }
 
     pub fn supports(&self, name: &str) -> bool {

@@ -24,7 +24,7 @@ const INVENTORY: &str = r#"{"character":"가상 캐릭터","items":[
 const SHOP: &str = r#"{"shop":"가상 잡화점","offers":[{"name":"도토리","gold":70}]}"#;
 
 // The Windows catalogue uses capitalized keys and examples encoded as strings.
-// BodyExample is documentation only. No command accepts any trailing argument.
+// BodyExample is documentation only. Market reads require exactly one argument.
 const WINDOWS_CAPABILITIES: &str = r#"{"commands":[
     {"Command":"status","Description":"Fixture status","OutputExample":"{}","BodyExample":"{}"},
     {"Command":"capabilities","Description":"Fixture catalogue","OutputExample":"{\"commands\":[]}","BodyExample":"{}"},
@@ -43,6 +43,10 @@ const WINDOWS_CAPABILITIES: &str = r#"{"commands":[
      "OutputExample":"{\"RealmName\":\"예시\",\"LivingSkills\":[]}","BodyExample":"{}"},
     {"Command":"get_inventory","Description":"Query current/max inventory weight in a fixture",
      "OutputExample":"{\"CurrentInventoryWeight\":100,\"CurrentInventoryWeightAsDecimal\":1,\"MaxInventoryWeight\":200,\"MaxInventoryWeightAsDecimal\":2}","BodyExample":"{}"},
+    {"Command":"get_market_prices","Description":"Look up market entries and lowest unit prices in a fixture",
+     "OutputExample":"{ Results: [{ Query, Matched, Rows: [{ DisplayName, InStock, MinUnitPrice }] }] }","BodyExample":"{\"names\":[\"예시\"]}"},
+    {"Command":"get_market_price_detail","Description":"Look up the detailed price summary and price tiers in a fixture",
+     "OutputExample":"{ DisplayName, MinAskUnitPrice, PriceTiers: [{ UnitPrice, Count }] }","BodyExample":"{\"displayName\":\"예시\"}"},
     {"Command":"complete_altering_work","Description":"Unsupported collection action","OutputExample":"{}","BodyExample":"{}"},
     {"Command":"execute_crafting","Description":"Unsupported action","OutputExample":"{}","BodyExample":"{\"amount\":1}"},
     {"Command":"get_unknown_items","Description":"List owned items in fixture storage",
@@ -69,6 +73,10 @@ const WORKS: &str = r#"{"completedCount":1,"works":[
 const INFO: &str = r#"{"Title":"가상 칭호","RealmName":"가상 서버","LivingSkills":[]}"#;
 const WEIGHT: &str = r#"{"CurrentInventoryWeight":325,"CurrentInventoryWeightAsDecimal":3.25,
     "MaxInventoryWeight":6000,"MaxInventoryWeightAsDecimal":60}"#;
+const LOGS: &str = r#"{"Results":[{"Query":"가상 원목","Matched":true,
+    "Rows":[{"DisplayName":"가상 원목","InStock":true,"MinUnitPrice":12}]}]}"#;
+const LOG_DETAIL: &str = r#"{"DisplayName":"가상 원목","MinAskUnitPrice":12,"MaxAskUnitPrice":15,
+    "PriceTiers":[{"UnitPrice":12,"Count":2},{"UnitPrice":15,"Count":4}]}"#;
 
 fn main() -> io::Result<ExitCode> {
     let windows = match env::var("ERIN_CI_FIXTURE").as_deref() {
@@ -87,7 +95,12 @@ fn main() -> io::Result<ExitCode> {
         .open(env::current_exe()?.with_file_name(log_name))?;
     let mut args = env::args().skip(1);
     let name = args.next().unwrap_or_default();
-    let reply = match (windows, name.as_str(), args.next()) {
+    let body = args.next();
+    if args.next().is_some() {
+        log.write_all(b"unexpected\n")?;
+        return Ok(ExitCode::FAILURE);
+    }
+    let reply = match (windows, name.as_str(), body.as_deref()) {
         (_, "status", None) => r#"{"connected":true,"status":"connected","state":"connected"}"#,
         (false, "capabilities", None) => CAPABILITIES,
         (false, "get_inventory", None) => INVENTORY,
@@ -100,6 +113,37 @@ fn main() -> io::Result<ExitCode> {
         (true, "get_altering_works", None) => WORKS,
         (true, "get_my_info", None) => INFO,
         (true, "get_inventory", None) => WEIGHT,
+        // Match precise UTF-8 Base64 JSON, not the descriptor's sample body.
+        (
+            true,
+            "get_market_prices",
+            Some(
+                "base64:eyJuYW1lcyI6WyJcIuqwgOyDgSDsm5DrqqlcIiJdfQ=="
+                | "base64:eyJuYW1lcyI6WyLqsIDsg4Eg7JuQ66qpIl19",
+            ),
+        ) => LOGS,
+        (true, "get_market_prices", Some("base64:eyJuYW1lcyI6WyLsm5DrqqkiXX0=")) => {
+            r#"{"Results":[{"Query":"원목","Matched":true,"Rows":[{"DisplayName":"가상 원목","InStock":true,"MinUnitPrice":12}]}]}"#
+        }
+        // Exact-match shortage requests for iron ore, or logs and iron ore.
+        (true, "get_market_prices", Some("base64:eyJuYW1lcyI6WyJcIuyyoOq0keyEnVwiIl19")) => {
+            r#"{"Results":[{"Query":"철광석","Matched":true,"Rows":[{"DisplayName":"철광석","InStock":false}]}]}"#
+        }
+        (
+            true,
+            "get_market_prices",
+            Some(
+                "base64:eyJuYW1lcyI6WyJcIuqwgOyDgSDsm5DrqqlcIiIsIlwi7LKg6rSR7ISdXCIiXX0="
+                | "base64:eyJuYW1lcyI6WyJcIuyyoOq0keyEnVwiIiwiXCLqsIDsg4Eg7JuQ66qpXCIiXX0=",
+            ),
+        ) => {
+            r#"{"Results":[{"Query":"가상 원목","Matched":true,"Rows":[{"DisplayName":"가상 원목","InStock":true,"MinUnitPrice":12}]},{"Query":"철광석","Matched":true,"Rows":[{"DisplayName":"철광석","InStock":false}]}]}"#
+        }
+        (
+            true,
+            "get_market_price_detail",
+            Some("base64:eyJkaXNwbGF5TmFtZSI6IuqwgOyDgSDsm5DrqqkifQ=="),
+        ) => LOG_DETAIL,
         _ => {
             log.write_all(b"unexpected\n")?;
             return Ok(ExitCode::FAILURE);

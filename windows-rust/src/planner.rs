@@ -36,7 +36,9 @@ enum Mode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
+    #[serde(default)]
     recipe_id: String,
+    name: Option<String>,
     qty: Count,
     character_id: Option<i64>,
     #[serde(default)]
@@ -270,9 +272,6 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
         return Err("시설 레벨은 1~100, 슬롯은 1~64 범위에서 선택하세요.".into());
     }
     let by_id: HashMap<_, _> = all.iter().map(|v| (v.id.as_str(), v)).collect();
-    let target = *by_id
-        .get(req.recipe_id.as_str())
-        .ok_or("목표 레시피가 없습니다. 목록을 새로 불러오세요.")?;
     let mut graph = Graph::new();
     let mut ambiguous = BTreeSet::new();
     for recipe in all {
@@ -291,6 +290,19 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
             .ok_or("선택한 하위 레시피가 변경되었습니다. 다시 선택하세요.")?;
         graph.insert(&choice.name, choice);
     }
+    // Comparing a shortage accounts for the target stock in the main plan.
+    // Its components still consume on-hand inventory in this alternative.
+    let target = match (&req.name, req.recipe_id.is_empty()) {
+        (None, false) => by_id
+            .get(req.recipe_id.as_str())
+            .copied()
+            .ok_or("목표 레시피가 없습니다. 목록을 새로 불러오세요.")?,
+        (Some(name), true) => graph
+            .get(name.as_str())
+            .copied()
+            .ok_or("이 재료로 등록된 가공·제작 레시피가 없습니다.")?,
+        _ => return Err("목표 레시피 또는 부족 재료 하나를 선택하세요.".into()),
+    };
     graph.insert(&target.name, target);
     let mut warnings = vec![];
     let mut owned = BTreeMap::<&str, Count>::new();
@@ -318,6 +330,9 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
         warnings.push("선택한 캐릭터가 없어 보유량을 0으로 계산했습니다.".into());
     }
 
+    if req.name.is_some() {
+        owned.remove(target.name.as_str());
+    }
     let mut demand = BTreeMap::from([(target.name.as_str(), req.qty)]);
     let mut steps = vec![];
     let mut raw = vec![];

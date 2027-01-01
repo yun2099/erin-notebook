@@ -202,3 +202,15 @@ fn actual_db_uses_latest_character_and_shared_stock_without_reserving_anything()
     q.character_id = Some(2);
     assert_eq!(calculate(&db, &q).unwrap()["raw"], json!([]));
 }
+
+#[test]
+fn comparison_uses_shortage_as_is_and_deducts_only_components() {
+    let recipes = [recipe("판재", 2, 30, "목공대", &[("원목", 3)])];
+    let stock = inventory(&[("판재", 7), ("원목", 2)]);
+    let mut request: Request = serde_json::from_value(json!({"name":"판재","qty":3})).unwrap();
+    let result = solve(&request, &recipes, &stock).unwrap();
+    assert_eq!(result["elapsed_sec"], 60);
+    assert_eq!(result["raw"][0]["missing"], 4);
+    request.name = Some("원목".into());
+    assert!(solve(&request, &recipes, &stock).is_err());
+}

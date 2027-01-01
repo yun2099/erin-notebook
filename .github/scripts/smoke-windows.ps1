@@ -260,7 +260,7 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
 
     $selection = @{ revision = $overview.revision; ids = $ids } | ConvertTo-Json -Compress
     $bundle = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/bundle" -Body $selection
-    if ($bundle.capabilities.commands.Count -ne 12 -or $bundle.results.Count -ne $names.Count) {
+    if ($bundle.capabilities.commands.Count -ne 14 -or $bundle.results.Count -ne $names.Count) {
         throw 'The Windows bundle must preserve the manifest and include only the seven selected reads.'
     }
     foreach ($name in $names) {
@@ -316,6 +316,54 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
         throw 'The bag weight should use the decimal values.'
     }
     Assert-WindowsReads $logFile ($names + $names)
+
+    $payload = @{ names = @('가상 원목'); exact = $true } | ConvertTo-Json -Compress
+    $market = Invoke-RestMethod @http @post -Uri "$baseUrl/api/market/prices" -Body $payload
+    $row = $market.entries[0].rows[0]
+    if (!$row.in_stock -or $row.unit_price -ne 12 -or !$market.entries[0].checked_at) {
+        throw 'Unexpected price, stock or cache timestamp.'
+    }
+    $payload = @{ id = $row.id } | ConvertTo-Json -Compress
+    $detail = Invoke-RestMethod @http @post -Uri "$baseUrl/api/market/detail" -Body $payload
+    $tiers = $detail.entries[0].rows[0].tiers
+    if ($tiers.Count -ne 2 -or $tiers[0].qty -ne 2 -or $tiers[1].unit_price -ne 15) {
+        throw 'Unexpected Deka quote tiers.'
+    }
+    $cache = Invoke-RestMethod @http -Uri "$baseUrl/api/market"
+    if (!$cache.entries[0].rows[0].detail_at -or $cache.entries[0].rows[0].tiers[1].qty -ne 4) {
+        throw 'Market snapshot was not persisted.'
+    }
+    Assert-WindowsReads $logFile ($names + $names + @('get_market_prices', 'get_market_price_detail'))
+
+    $need = @(@{ name = '가상 주괴'; qty = 5 })
+    $offer = @{
+        kind = 'trade'; name = '가상 주괴'; qty = 2; npc = '가상 상인'; period = 'daily'; limit = 3
+        inputs = @(@{ name = '가상 원목'; qty = 3 })
+    }
+    $payload = @{ character_id = $sync.character_id; offer = $offer; needs = $need } | ConvertTo-Json -Depth 6 -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/save" -Body $payload
+    $trade = $book.offers[0]
+    if (!$trade.possible -or $trade.materials[0].needed -ne 9 -or $trade.remaining -ne 3) {
+        throw 'Incorrect barter totals.'
+    }
+    $payload = @{ character_id = $sync.character_id; id = $trade.id; count = 1; needs = $need } | ConvertTo-Json -Depth 6 -Compress
+    $record = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/record" -Body $payload
+    if ($record.offers[0].remaining -ne 2 -or $record.offers[0].possible) {
+        throw 'Incorrect limits after recording a trade.'
+    }
+    $offer = @{ kind = 'shop'; name = '가상 주괴'; qty = 1; region = '마을'; period = 'unlimited'; price = 16000 }
+    $payload = @{ character_id = $sync.character_id; offer = $offer; needs = $need } | ConvertTo-Json -Depth 6 -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/save" -Body $payload
+    $shop = @($book.offers | Where-Object { $_.kind -ceq 'shop' })
+    if ($shop.Count -ne 1 -or $book.gold -ne 76543 -or $shop[0].cost -ne 80000 -or $shop[0].affordable) {
+        throw 'Incorrect gold affordability.'
+    }
+    # Version checks can fail silently offline. Non-release inputs must never install.
+    $update = Invoke-RestMethod -NoProxy -Uri "$baseUrl/api/update" -TimeoutSec 30
+    if (!$update.supported -or !$update.current) { throw 'Missing Windows update capability.' }
+    $bad = Invoke-WebRequest @http @post -Uri "$baseUrl/api/update/install" -Body '{"version":"not-a-version"}' -SkipHttpErrorCheck
+    if ($bad.StatusCode -ne 422) { throw 'Unapproved update accepted.' }
+    Write-Host 'Merchant, Deka quotes, cache and updater guard smoke tests passed.'
 }
 
 # The test directory contains only the executable when the application starts.
@@ -451,7 +499,8 @@ try {
         $logFile = Join-Path $cliBin 'windows-calls.log'
         $state = Wait-Fixture $app $baseUrl $logFile
         if (!$state.inventory_ready -or !$state.profile_required -or !$state.master_ready -or
-            !$state.works_ready -or !$state.realm_ready -or !$state.weight_ready) {
+            !$state.works_ready -or !$state.realm_ready -or !$state.weight_ready -or
+            !$state.market_ready -or !$state.market_detail_ready) {
             throw 'The Windows read-only command schemas were not recognized.'
         }
         Test-WindowsFixture $baseUrl $post $logFile

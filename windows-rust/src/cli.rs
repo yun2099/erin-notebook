@@ -4,6 +4,7 @@ mod bundle;
 #[cfg(test)]
 mod bundle_tests;
 mod catalog;
+pub(crate) mod market;
 mod plan;
 mod process;
 #[cfg(test)]
@@ -40,6 +41,8 @@ struct Snapshot {
     works_ready: bool,
     realm_ready: bool,
     weight_ready: bool,
+    market_ready: bool,
+    market_detail_ready: bool,
 }
 
 impl Snapshot {
@@ -56,6 +59,8 @@ impl Snapshot {
             works_ready: false,
             realm_ready: false,
             weight_ready: false,
+            market_ready: false,
+            market_detail_ready: false,
         }
     }
 
@@ -85,6 +90,8 @@ impl Snapshot {
             works_ready: reads.supports("get_altering_works"),
             realm_ready: reads.supports("get_my_info"),
             weight_ready: reads.supports("get_inventory"),
+            market_ready: reads.market_revision(market::PRICES).is_some(),
+            market_detail_ready: reads.market_revision(market::DETAIL).is_some(),
             ..Self::new("connected", message)
         }
     }
@@ -159,6 +166,7 @@ fn offline(data: Option<&Value>) -> Snapshot {
 pub(crate) struct Engine {
     snapshot: watch::Sender<Snapshot>,
     serial: Mutex<()>,
+    next_detail: Mutex<Option<tokio::time::Instant>>,
     // Held through the SQLite commit, including while waiting for a polling call.
     pub(crate) syncing: Mutex<()>,
     #[cfg(test)]
@@ -174,6 +182,7 @@ impl Engine {
         Self {
             snapshot: watch::channel(initial).0,
             serial: Mutex::new(()),
+            next_detail: Mutex::new(None),
             syncing: Mutex::new(()),
             #[cfg(test)]
             mock: None,
@@ -186,6 +195,7 @@ impl Engine {
             "capabilities_ready":s.capabilities.is_some(),"inventory_ready":s.plan.is_some() || s.profile_required,
             "profile_required":s.profile_required,"master_ready":s.master_ready,
             "works_ready":s.works_ready,"realm_ready":s.realm_ready,"weight_ready":s.weight_ready,
+            "market_ready":s.market_ready,"market_detail_ready":s.market_detail_ready,
             "busy":self.syncing.try_lock().is_err()})
     }
 

@@ -37,15 +37,29 @@ fn open_page(address: String) {
 async fn run() -> Result<(), String> {
     let mut portable = false;
     let mut browser = true;
+    let mut updating = false;
     for option in env::args().skip(1) {
         match option.as_str() {
             "--portable" => portable = true,
             "--no-browser" => browser = false,
+            "--after-update" => updating = true,
             _ => return Err("실행 옵션은 --portable 또는 --no-browser 입니다.".into()),
         }
     }
     let folder = storage_dir(portable)?;
-    let Some(instance) = Instance::acquire(&folder)? else {
+    let mut instance = Instance::acquire(&folder)?;
+    if updating {
+        // The parent first waits for the OS to accept the new process, then
+        // drains its HTTP requests and releases the same storage lock.
+        for _ in 0..600 {
+            if instance.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            instance = Instance::acquire(&folder)?;
+        }
+    }
+    let Some(instance) = instance else {
         // A second launch of the same profile reopens its existing server.
         for _ in 0..30 {
             if let Some(url) = Instance::existing_url(&folder) {
@@ -64,6 +78,8 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("로컬 서버를 열 수 없습니다. {e}"))?;
     serve(listener, instance, move |address| {
+        // Keep the backup if DB initialization or server startup fails.
+        tokio::task::spawn_blocking(erin_notebook::cleanup_backup);
         if browser {
             open_page(address);
         } else {

@@ -14,7 +14,9 @@ impl Mock {
             .unwrap()
             .pop_front()
             .expect("unexpected CLI invocation");
-        assert_eq!(args, &[expected]);
+        // Tests specify one expected argv element per tab. JSON bodies never
+        // contain literal tabs, and must arrive as a single argument.
+        assert_eq!(args, expected.split('\t').collect::<Vec<_>>());
         Ok(next)
     }
 }

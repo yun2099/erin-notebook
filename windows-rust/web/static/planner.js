@@ -1,6 +1,8 @@
 import {$,action,api,button,esc,icon,n,simpleTable,state} from './ui.js';
 import {itemArt} from './items.js';
 import {duration} from './life.js';
+import {compare} from './compare.js';
+import {marketName,prices,priceLabel,quoteTime} from './market.js';
 
 const modes={serial:'순차',facility:'시설별 병렬',slots:'사용자 지정 슬롯'};
 const modeNote={
@@ -20,8 +22,9 @@ function preferences(storageKey){
 function measure(t){return t==null?'미정':duration(t);}
 
 function resultHTML(r){
-  const raw=r.raw.length?simpleTable(['원재료','필요량','보유 차감','부족량'],r.raw.map(p=>
-    [item(p.name),n(p.needed),n(p.used),`<b class="pl-missing">${n(p.missing)}</b>`])):
+  const raw=r.raw.length?simpleTable(['원재료','필요량','보유 차감','부족량','최저 단가','조달 방법'],r.raw.map((p,i)=>
+    [item(p.name),n(p.needed),n(p.used),`<b class="pl-missing">${n(p.missing)}</b>`,`<span data-quote="${i}">—</span>`,
+      `<button type="button" data-compare-raw="${i}" aria-label="${esc(p.name)} 조달 비교">조달 비교</button>`])):
     `<div class="pl-ok">${icon(r.blocked.length?'info':'check')}${r.blocked.length?'확인된 경로에는 부족한 원재료가 없습니다.':'추가로 구할 원재료가 없습니다.'}</div>`;
   const count=r.steps.reduce((sum,s)=>sum+s.batches,0);
   const info=r.elapsed_sec==null?`시간이 확인된 작업 합계 ${duration(r.known_work_sec)}`:`누적 작업 시간 ${duration(r.work_sec)}`;
@@ -38,9 +41,10 @@ function resultHTML(r){
   ${r.blocked.length?`<section class="panel pl-blocked"><header><h2>재료 보완 필요</h2><a href="#recipes">레시피 관리 ${icon('right',15)}</a></header>
     <p>${r.blocked.map(p=>esc(p.name)+' × '+n(p.missing)).join(' · ')}</p></section>`:''}
   <section class="panel" id="planShortages"><header><h2>${r.blocked.length?'확인된 부족 원재료':'최종 부족 원재료'} <span class="badge">${r.raw.length}종</span></h2>
-    <button type="button" class="plain" id="copyPlan" ${r.raw.length?'':'hidden'}>${icon('copy',15)}표 복사</button></header>${raw}</section>
+    <div class="actions" ${r.raw.length?'':'hidden'}>${button('planPrices','시세 조회','trend')}
+    <button type="button" class="plain" id="copyPlan" ${r.raw.length?'':'hidden'}>${icon('copy',15)}표 복사</button></div></header><p id="planPriceNote" hidden role="status"></p>${raw}</section>
   <section class="panel" id="planSteps"><header><h2>단계별 작업 <span class="badge">${r.steps.length}종</span></h2><small>총 ${n(count)}회</small></header>
-    ${r.steps.length?r.steps.map(s=>`<details class="pl-step">
+    ${r.steps.length?r.steps.map((s,i)=>`<details class="pl-step">
       <summary><span class="pl-stage">${s.stage}단계</span>${item(s.name)}
         <b>${n(s.batches)}회</b><span class="pl-range">${s.start_sec==null?'시간 미정':duration(s.start_sec)+' → '+duration(s.end_sec)}</span>${icon('down',15)}</summary>
       <div class="pl-desc">
@@ -48,6 +52,7 @@ function resultHTML(r){
         <p>총 필요 ${n(s.needed)}개 · 보유 차감 ${n(s.used)}개 · 생산 ${n(s.produced)}개 · 잉여 ${n(s.extra)}개</p>
         <p>1회 ${measure(s.unit_sec)}${s.reduction_sec?' ('+duration(s.reduction_sec)+' 단축)':''} · 누적 ${measure(s.work_sec)}</p>
         <p>총 투입　${s.inputs.map(m=>esc(m.name)+' × '+n(m.qty)).join(' · ')||'재료 정보 미입력'}</p>
+        <button type="button" data-compare-step="${i}">${n(s.missing)}개 조달 비교 ${icon('right',14)}</button>
       </div></details>`).join(''):'<div class="pl-ok">보유량으로 목표를 충족합니다.</div>'}
   </section>
   ${r.used_stock.length?`<details class="panel pl-used"><summary>차감한 보유 재료 ${n(r.used_stock.length)}종 ${icon('down',15)}</summary>
@@ -181,6 +186,7 @@ export async function renderPlanner(initial,showWorks){
       const data=await api('plan',payload);
       if(current!==request||!body.isConnected)return;
       result.innerHTML=resultHTML(data);
+      linkOffers(data,payload);
       result.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>{mode.value=el.dataset.mode;configure();calculate();});
       $('#copyPlan').onclick=async()=>{
         const text=['품목명\t필요량\t보유 차감\t부족량',...data.raw.map(r=>[r.name.replace(/^[=+\-@]/,"'$&"),r.needed,r.used,r.missing].join('\t'))].join('\r\n');
@@ -196,4 +202,54 @@ export async function renderPlanner(initial,showWorks){
   form.oninput=e=>{if(e.target.type==='number'){update();queue();}};
   form.onsubmit=e=>{e.preventDefault();calculate();};
   configure();await calculate();
+}
+
+// Cache reads never trigger the game CLI. Refresh only when explicitly requested.
+function linkOffers(plan,settings){
+  const panel=$('#planShortages'),button=$('#planPrices'),message=$('#planPriceNote');
+  const names=plan.raw.map(p=>p.name).filter(marketName);
+  let version=0;
+  const status=text=>{message.textContent=text;message.hidden=!text;};
+  function merge(entries){
+    if(!panel.isConnected)return;
+    version++;
+    const byName=new Map(entries.map(e=>[e.name,e]));
+    panel.querySelectorAll('[data-quote]').forEach(el=>{
+      const entry=byName.get(plan.raw[+el.dataset.quote].name);
+      if(!entry)return;
+      const row=entry.rows[0];
+      el.innerHTML=entry.rows.length>1?'여러 규격':`${priceLabel(row)}<small>${quoteTime(entry,row)}</small>`;
+    });
+  }
+  function open(row){
+    const choices={...settings.choices};
+    if(row.id)choices[row.name]=row.id;
+    compare(row.name,row.missing,{...settings,choices},merge);
+  }
+  panel.querySelectorAll('[data-compare-raw]').forEach(el=>el.onclick=()=>open(plan.raw[+el.dataset.compareRaw]));
+  document.querySelectorAll('#planSteps [data-compare-step]').forEach(el=>el.onclick=()=>open(plan.steps[+el.dataset.compareStep]));
+  if(!plan.raw.length)return;
+  api('market').then(({entries})=>{if(!version)merge(entries);}).catch(()=>status('저장된 시세를 읽지 못했습니다.'));
+  if(!names.length){
+    button.disabled=true;
+    status('시세는 큰따옴표 없이 2~160자 품목만 조회할 수 있습니다.');
+    return;
+  }
+  button.onclick=async()=>{
+    button.disabled=true;
+    let count=0;
+    try{
+      for(let i=0;i<names.length;i+=20){
+        if(!panel.isConnected)return;
+        status(`거래소 조회 중 · ${n(count)} / ${n(names.length)}종`);
+        const batch=names.slice(i,i+20);
+        merge((await prices(batch)).entries);
+        count+=batch.length;
+      }
+      const skipped=plan.raw.length-count;
+      status(`${n(count)}종 시세 조회 완료${skipped?' · 이름 조건에 맞지 않는 '+n(skipped)+'종 제외':''}`);
+    }catch(e){
+      status((count?n(count)+'종만 갱신했습니다. ':'')+e.message);
+    }finally{button.disabled=false;}
+  };
 }

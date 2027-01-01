@@ -1,8 +1,9 @@
 //! One loopback API for the official CLI, the browser and optional imports.
 use crate::{
-    cli::{BundleSelection, Engine, Profile},
-    connector, exchange, inventory, master, planner, recipes,
+    cli::{market, BundleSelection, Engine, Profile},
+    connector, exchange, inventory, master, merchant, planner, recipes,
     server::connect,
+    update,
 };
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
@@ -26,6 +27,7 @@ struct Assets;
 #[derive(Clone)]
 struct App {
     cli: Arc<Engine>,
+    updater: Arc<update::Updater>,
     path: PathBuf,
     config: PathBuf,
     stop: watch::Sender<bool>,
@@ -108,6 +110,7 @@ pub(crate) fn router_with_cli(
 ) -> Router {
     let app = App {
         cli,
+        updater: update::Updater::start(),
         config: path.with_file_name("connector.json"),
         path,
         stop,
@@ -128,6 +131,13 @@ pub(crate) fn router_with_cli(
         .route("/api/recipes/remove", post(remove_recipe))
         .route("/api/recipes/import", post(import_recipes))
         .route("/api/plan", post(plan))
+        .route("/api/merchant/{operation}", post(merchant_action))
+        .route("/api/market", get(market_cache))
+        .route("/api/market/prices", post(market_prices))
+        .route("/api/market/detail", post(market_detail))
+        .route("/api/update", get(update_status))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/install", post(update_install))
         .route("/api/sync/cli", post(cli_sync))
         .route("/api/master", get(master_data))
         .route("/api/master/sync", post(sync_master))
@@ -288,6 +298,87 @@ async fn plan(State(app): State<App>, body: Body) -> ApiResult {
     app.database(move |db| planner::calculate(db, &req))
         .await
         .map(Json)
+}
+
+async fn merchant_action(
+    State(app): State<App>,
+    axum::extract::Path(operation): axum::extract::Path<String>,
+    body: Body,
+) -> ApiResult {
+    let data = payload(body)?;
+    let task = match operation.as_str() {
+        "read" => merchant::read,
+        "save" => merchant::save,
+        "remove" => merchant::remove,
+        "record" => merchant::record,
+        "import" => merchant::import,
+        "settings" => merchant::settings,
+        _ => {
+            return Err(Failure(
+                StatusCode::NOT_FOUND,
+                "등록되지 않은 작업입니다.".into(),
+            ))
+        }
+    };
+    app.database(move |db| task(db, &data)).await.map(Json)
+}
+
+async fn market_cache(State(app): State<App>) -> ApiResult {
+    app.database(|db| market::read(db)).await.map(Json)
+}
+async fn market_prices(State(app): State<App>, body: Body) -> ApiResult {
+    let query = payload(body)?;
+    let _guard = app.cli.syncing.try_lock().map_err(|_| {
+        Failure(
+            StatusCode::CONFLICT,
+            "다른 CLI 조회가 진행 중입니다.".into(),
+        )
+    })?;
+    let report = app
+        .cli
+        .market_prices(&query)
+        .await
+        .map_err(Failure::invalid)?;
+    app.database(move |db| market::save(db, &report))
+        .await
+        .map(Json)
+}
+async fn market_detail(State(app): State<App>, body: Body) -> ApiResult {
+    let query = payload(body)?;
+    let _guard = app.cli.syncing.try_lock().map_err(|_| {
+        Failure(
+            StatusCode::CONFLICT,
+            "다른 CLI 조회가 진행 중입니다.".into(),
+        )
+    })?;
+    let entry = app.database(move |db| market::entry(db, &query)).await?;
+    let report = app
+        .cli
+        .market_detail(&entry)
+        .await
+        .map_err(Failure::invalid)?;
+    app.database(move |db| market::save(db, &report))
+        .await
+        .map(Json)
+}
+
+async fn update_status(State(app): State<App>) -> Json<Value> {
+    Json(app.updater.check(false).await)
+}
+async fn update_check(State(app): State<App>, Json(_): Json<Empty>) -> Json<Value> {
+    Json(app.updater.check(true).await)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Install {
+    version: String,
+}
+async fn update_install(State(app): State<App>, Json(input): Json<Install>) -> ApiResult {
+    app.updater
+        .install(input.version, app.stop.clone())
+        .await
+        .map_err(Failure::invalid)?;
+    Ok(Json(json!({"status":"restarting"})))
 }
 
 async fn cli_capabilities(State(app): State<App>) -> ApiResult {
@@ -459,6 +550,9 @@ async fn direct(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 async fn shutdown(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    if app.updater.busy() {
+        return Err(Failure::invalid("업데이트 중입니다. 잠시 기다려 주세요."));
+    }
     let _ = app.stop.send(true);
     Ok(Json(json!({"status":"stopping"})))
 }

@@ -38,7 +38,7 @@ jobs:
       - name: Build standalone executable
         run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin erin-notebook
 
-      - name: Verify portable startup and inventory sync
+      - name: Verify portable startup, stock, merchants and market
         run: ./.github/scripts/smoke-windows.ps1
 
       - name: Record the tested commit and executable checksum
@@ -46,6 +46,7 @@ jobs:
         run: |
           $file = 'target/x86_64-pc-windows-msvc/release/erin-notebook.exe'
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$file.sha256", "$digest  erin-notebook.exe`n", [System.Text.Encoding]::ASCII)
           "sha256=$digest" >> $env:GITHUB_OUTPUT
           "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
           "erin-notebook.exe SHA-256 · $digest" >> $env:GITHUB_STEP_SUMMARY
@@ -54,7 +55,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: erin-notebook-windows-x64
-          path: target/x86_64-pc-windows-msvc/release/erin-notebook.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/erin-notebook.exe
+            target/x86_64-pc-windows-msvc/release/erin-notebook.exe.sha256
           if-no-files-found: error
 
   release:
@@ -81,6 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          (cd verified && sha256sum -c erin-notebook.exe.sha256)
           actual=$(sha256sum verified/erin-notebook.exe | cut -d ' ' -f 1)
           if [[ "$actual" != "$EXPECTED_SHA256" ]]; then
             echo 'The downloaded executable does not match the tested file.' >&2
@@ -113,24 +117,27 @@ jobs:
           else
             # A branch dispatch always publishes the commit built by this run.
             tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            tag_options=(--target "$BUILD_COMMIT")
+            tag_options=(--target "$BUILD_COMMIT" --latest=false)
           fi
 
           if existing=$(gh release view "$tag" --json assets,url); then
-            if jq -e '.assets[] | select(.name == "erin-notebook.exe")' <<< "$existing" >/dev/null; then
-              # Never delete or replace a previously distributed binary on a rerun.
-              gh release download "$tag" --pattern erin-notebook.exe --dir published
-              if ! cmp -s "$file" published/erin-notebook.exe; then
-                echo 'A different executable already exists. Publish under a new tag.' >&2
-                exit 1
+            # Reruns may supply a missing file but never change published bytes.
+            missing=()
+            for asset in erin-notebook.exe erin-notebook.exe.sha256; do
+              if jq -e --arg asset "$asset" '.assets[] | select(.name == $asset)' <<< "$existing" >/dev/null; then
+                gh release download "$tag" --pattern "$asset" --dir published
+                cmp "verified/$asset" "published/$asset"
+              else
+                missing+=("verified/$asset")
               fi
-            else
-              gh release upload "$tag" "$file"
+            done
+            if (( ${#missing[@]} )); then
+              gh release upload "$tag" "${missing[@]}"
             fi
             url=$(jq -r .url <<< "$existing")
           else
             notes=$(printf 'Windows 10/11 x64 · erin-notebook.exe\n\nCommit %s\n\nSHA-256 %s' "$BUILD_COMMIT" "$SHA256")
-            url=$(gh release create "$tag" "$file" "${tag_options[@]}" \
+            url=$(gh release create "$tag" "$file" "$file.sha256" "${tag_options[@]}" \
               --title "에린 수첩 · $tag" --notes "$notes")
           fi
           printf 'GitHub Release · %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
