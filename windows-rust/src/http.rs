@@ -1,7 +1,7 @@
 //! One loopback API for the official CLI, the browser and optional imports.
 use crate::{
     cli::{BundleSelection, Engine, Profile},
-    connector, exchange, inventory, master,
+    connector, exchange, inventory, master, planner, recipes,
     server::connect,
 };
 use axum::{
@@ -120,6 +120,14 @@ pub(crate) fn router_with_cli(
         .route("/api/cli/capabilities", get(cli_capabilities))
         .route("/api/cli/overview", get(cli_overview))
         .route("/api/cli/bundle", post(cli_bundle))
+        .route("/api/cli/works", post(works))
+        .route("/api/cli/realm", post(realm))
+        .route("/api/cli/weight", post(weight))
+        .route("/api/recipes", get(recipe_list))
+        .route("/api/recipes/save", post(save_recipe))
+        .route("/api/recipes/remove", post(remove_recipe))
+        .route("/api/recipes/import", post(import_recipes))
+        .route("/api/plan", post(plan))
         .route("/api/sync/cli", post(cli_sync))
         .route("/api/master", get(master_data))
         .route("/api/master/sync", post(sync_master))
@@ -233,6 +241,53 @@ async fn cli_status(State(app): State<App>) -> Json<Value> {
 
 async fn cli_check(State(app): State<App>, Json(_): Json<Empty>) -> Json<Value> {
     Json(app.cli.check().await)
+}
+
+async fn works(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    app.cli.works().await.map(Json).map_err(Failure::invalid)
+}
+async fn realm(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    app.cli.realm().await.map(Json).map_err(Failure::invalid)
+}
+async fn weight(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    app.cli.weight().await.map(Json).map_err(Failure::invalid)
+}
+async fn recipe_list(State(app): State<App>) -> ApiResult {
+    app.database(|db| recipes::read(db)).await.map(Json)
+}
+async fn save_recipe(State(app): State<App>, body: Body) -> ApiResult {
+    let recipe = payload(body)?;
+    app.database(move |db| recipes::save(db, &recipe))
+        .await
+        .map(Json)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeId {
+    id: String,
+}
+async fn remove_recipe(State(app): State<App>, Json(item): Json<RecipeId>) -> ApiResult {
+    app.database(move |db| recipes::remove(db, &item.id))
+        .await
+        .map(Json)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeTable {
+    text: String,
+    apply: bool,
+}
+async fn import_recipes(State(app): State<App>, Json(input): Json<RecipeTable>) -> ApiResult {
+    app.database(move |db| recipes::import(db, &input.text, input.apply))
+        .await
+        .map(Json)
+}
+async fn plan(State(app): State<App>, body: Body) -> ApiResult {
+    let req: planner::Request = serde_json::from_value(payload(body)?)
+        .map_err(|_| Failure::invalid("목표 레시피, 수량, 시설 레벨과 슬롯을 확인하세요."))?;
+    app.database(move |db| planner::calculate(db, &req))
+        .await
+        .map(Json)
 }
 
 async fn cli_capabilities(State(app): State<App>) -> ApiResult {

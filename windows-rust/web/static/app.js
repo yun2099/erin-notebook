@@ -1,12 +1,30 @@
 import {$,action,api,button,dialog,error,esc,field,icon,modal,run,state,toast} from './ui.js';
 import {openMaster,paintMaster} from './master.js';
 import {renderStock,resetFilters,syncDialog} from './stock.js';
+import {renderRecipes} from './recipes.js';
+import {renderPlanner} from './planner.js';
+import {showWorks,checkBag,fillRealm} from './life.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
+let selectedRecipe=null;
+const page=()=>['#recipes','#planner'].includes(location.hash)?location.hash:'#stock';
+function showMaster(){
+  openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
+  paintStatus();
+}
+function openPlanner(id){
+  selectedRecipe=id;
+  location.hash='planner';
+}
 const port=window.location.port||'80';
 const fallback=port!=='8000';
 $('#port').textContent=(fallback?'대체 포트 ':'포트 ')+port;
 $('#port').classList.toggle('fallback',fallback);
+
+function profileChanging(){
+  const selection=$('#character');
+  return !!selection&&Number(selection.value)!==state.id;
+}
 
 function renderProfile(){
   if(!state.id){
@@ -17,6 +35,7 @@ function renderProfile(){
     <select aria-label="캐릭터 선택" id="character">${state.characters.map(c=>
       `<option value="${c.id}" ${c.id===state.id?'selected':''}>${esc(c.character)} · ${esc(c.server)} (${esc(c.account)})</option>`).join('')}
       <option value="new">＋ 다른 캐릭터 가져오기</option></select>${icon('down',16)}</label>`;
+  $('#character').disabled=operation==='read';
   $('#character').onchange=e=>{
     if(e.target.value==='new'){
       e.target.value=state.id;
@@ -24,7 +43,8 @@ function renderProfile(){
       else syncDialog(refresh,'json',true);
       return;
     }
-    refresh(Number(e.target.value)).catch(err=>{renderProfile();error(err);});
+    paintStatus();
+    refresh(Number(e.target.value)).catch(err=>{renderProfile();paintStatus();error(err);});
   };
 }
 
@@ -42,13 +62,28 @@ async function refresh(selected=state.id){
   if(id)localStorage.character=id;
   latest=session.latest?.id||0;
   renderProfile();
+  const section=page();
+  for(const link of document.querySelectorAll('nav a')){
+    if(link.hash===section){
+      link.setAttribute('aria-current','page');
+      document.title='에린 수첩 · '+link.textContent;
+    }else link.removeAttribute('aria-current');
+  }
+  if(section==='#recipes'){
+    await renderRecipes({openMaster:showMaster,openPlanner});
+    return;
+  }
+  if(section==='#planner'){
+    const id=selectedRecipe;
+    selectedRecipe=null;
+    await renderPlanner(id,showWorks);
+    return;
+  }
   renderStock(refresh);
   $('#sync').onclick=()=>requestCli('read');
   action('#openBundle',bundleDialog);
-  action('#masterHelp',()=>{
-    openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
-    paintStatus();
-  });
+  action('#masterHelp',showMaster);
+  action('#showWorks',showWorks);
   action('#editTarget',()=>targetDialog(false));
   action('#newTarget',()=>targetDialog(true));
   paintStatus();
@@ -56,11 +91,11 @@ async function refresh(selected=state.id){
 
 // Wait for external syncs without interrupting a search or an open import.
 const poll=setInterval(async()=>{
-  if(stopped||operation||polling||document.hidden||dialog.open||document.activeElement?.id==='search')return;
+  if(stopped||operation||polling||profileChanging()||document.hidden||dialog.open||page()!=='#stock'||document.activeElement?.id==='search')return;
   polling=true;
   try{
     const session=await api('session');
-    if(stopped||operation||dialog.open||document.activeElement?.id==='search')return;
+    if(stopped||operation||profileChanging()||dialog.open||page()!=='#stock'||document.activeElement?.id==='search')return;
     const changed=session.latest?.id && session.latest.id!==latest;
     if(changed){
       await refresh();
@@ -85,6 +120,8 @@ function paintStatus(){
   if(stopped)return;
   const [label,tone,help]=statuses[cli.state]||statuses.error;
   const connected=cli.state==='connected',locked=!!(operation||cli.busy);
+  const switching=profileChanging();
+  if($('#character'))$('#character').disabled=operation==='read'||switching;
   const listing=connected&&!cli.capabilities_ready;
   const waiting=connected&&!listing&&!cli.inventory_ready;
   const owner=state.characters.find(c=>c.id===state.id);
@@ -103,13 +140,14 @@ function paintStatus(){
     if($('#targetLabel').textContent!==label)$('#targetLabel').textContent=label;
     $('#targetActions').hidden=!manual;
     $('#editTarget').hidden=!owner;
-    $('#editTarget').disabled=$('#newTarget').disabled=locked;
+    $('#editTarget').disabled=$('#newTarget').disabled=locked||switching;
     if($('#cliHint').textContent!==hint)$('#cliHint').textContent=hint;
-    $('#sync').disabled=locked;
+    $('#sync').disabled=locked||switching;
+    $('#showWorks').disabled=locked;
+    checkBag(cli,locked);
     const caption=operation==='read'?'조회 중…':'재고 동기화';
     if($('#sync').textContent!==caption)$('#sync').innerHTML=icon('sync')+caption;
-    $('#importStock').disabled=operation==='read';
-    if($('#character'))$('#character').disabled=operation==='read';
+    $('#importStock').disabled=operation==='read'||switching;
   }
   $('#shutdown').disabled=!!operation;
   if(!dialog.open)return;
@@ -177,6 +215,7 @@ function targetDialog(fresh){
     <div class="end">${button('targetCancel','취소')}<button id="targetSave" class="primary">이 대상으로 동기화</button></div>
   </form>`);
   action('#targetCancel',()=>dialog.close());
+  if(!owner&&cli.realm_ready)fillRealm($('#targetForm'));
   $('#targetForm').onsubmit=run(async e=>{
     const target=Object.fromEntries([...new FormData(e.target)].map(([k,v])=>[k,v.trim()]));
     if(Object.values(target).some(value=>!value))throw Error('계정 별칭·서버·캐릭터를 모두 입력하세요.');
@@ -207,7 +246,7 @@ function showCli(bundle){
     <div class="cli-summary" id="cliSummary"><b id="cliName"></b>${button('checkAgain','다시 확인','sync')}</div>
     <p id="cliMessage"></p>
     <p id="capHint"></p>
-    ${bundle?'<p class="diagnostic">원본 진단용 파일입니다. 가공 진행 현황은 이 묶음에서만 확인할 수 있습니다.</p>':''}
+    ${bundle?'<p class="diagnostic">선택한 조회 응답을 진단용 파일로 받습니다. 저장된 재고는 변경되지 않습니다.</p>':''}
     ${bundle?'<div id="cliOverview"></div><p id="bundleResult" role="status" hidden></p>':`
       <dl class="cli-details"><dt>마지막 확인</dt><dd id="cliChecked"></dd><dt>재고 동기화</dt><dd id="cliInventory"></dd></dl>
       <h3>조회 명령과 원본 응답</h3>
@@ -374,6 +413,7 @@ async function capabilities(download){
 }
 
 async function requestCli(kind,entered=null,form=null){
+  if(kind==='read'&&profileChanging())return;
   if(stopped||operation||cli.busy||(kind==='read'&&!entered&&Date.now()<readAfter))return;
   operation=kind;
   if(dialog.open)$('#err').hidden=true;
@@ -445,4 +485,10 @@ action('#shutdown',()=>{
     document.title='에린 수첩 · 종료됨';
   });
 });
-refresh().catch(e=>{$('#app').textContent='로컬 앱을 불러오지 못했습니다. '+e.message;});
+function navigate(){
+  if(stopped)return;
+  if(dialog.open)dialog.close();
+  refresh().catch(e=>{$('#app').textContent='로컬 앱을 불러오지 못했습니다. '+e.message;});
+}
+window.addEventListener('hashchange',navigate);
+navigate();

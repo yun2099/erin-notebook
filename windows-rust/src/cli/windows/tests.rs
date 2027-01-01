@@ -8,6 +8,8 @@ fn manifest() -> Value {
         {"Command":"get_alterable_items","Description":"List altering recipes in a test","OutputExample":"DisplayName ProducedPerWork MissingIngredients","BodyExample":"가상 항목"},
         {"Command":"get_craftable_items","Description":"List crafting recipes in a test","OutputExample":"DisplayName ProducedPerCraft Ingredients","BodyExample":"가상 항목"},
         {"Command":"get_inventory","Description":"Query current/max inventory weight","OutputExample":"CurrentInventoryWeight MaxInventoryWeight"},
+        {"Command":"get_my_info","Description":"Query my character in a test","OutputExample":"RealmName LivingSkills"},
+        {"Command":"get_altering_works","Description":"Query in-progress and completed altering works in a test","OutputExample":"works RemainingSeconds"},
         {"Command":"execute_crafting","Description":"List crafting recipes","OutputExample":"DisplayName ProducedPerCraft Ingredients","readOnly":true},
         {"Command":"get_other","Description":"List crafting recipes","OutputExample":"DisplayName ProducedPerCraft Ingredients"},
         {"Command":"complete_altering_work","Description":"Collect completed works","OutputExample":"{}"}
@@ -32,7 +34,7 @@ fn items() -> Value {
 #[test]
 fn official_names_do_not_bypass_permissions_signatures_or_required_args() {
     let catalog = Catalog::parse(&manifest());
-    assert_eq!(catalog.reads.len(), 5);
+    assert_eq!(catalog.reads.len(), 7);
     assert_eq!(catalog.skipped.len(), 3);
     assert!(!catalog.supports("execute_crafting"));
     for (key, value) in [
@@ -72,6 +74,156 @@ async fn loading_is_not_cached_and_weight_is_not_a_stock_snapshot() {
     let state = cli.check().await;
     assert_eq!(state["inventory_ready"], false);
     assert_eq!(state["master_ready"], true);
+    assert_eq!(state["weight_ready"], true);
+}
+
+#[tokio::test]
+async fn independent_queries_share_only_the_manifest_and_expose_minimal_fields() {
+    let works = json!({"completedCount":1, "works":[
+        {"FacilityName":"연습장","DisplayName":"천","State":"NotStarted","IsCompleted":false,"RemainingSeconds":0},
+        {"FacilityName":"연습장","DisplayName":"실","State":"InProgress","IsCompleted":false,"RemainingSeconds":27},
+        {"FacilityName":"연습장","DisplayName":"가죽","State":"Completed","IsCompleted":true,"RemainingSeconds":0,"other":"ignore"}
+    ]});
+    let cli = engine(vec![
+        ("status", 0, Value::Null),
+        ("capabilities", 0, manifest()),
+        (
+            "get_altering_works",
+            0,
+            json!({"Command":"get_altering_works","Body":works.to_string()}),
+        ),
+        ("status", 0, Value::Null),
+        (
+            "get_my_info",
+            0,
+            json!({"result":{"RealmName":" 가상 서버 ","Title":"가상 칭호","LivingSkills":[]}}),
+        ),
+        ("status", 0, Value::Null),
+        (
+            "get_inventory",
+            0,
+            json!({"CurrentInventoryWeight":1234,"MaxInventoryWeight":2000,
+            "CurrentInventoryWeightAsDecimal":"12.34","MaxInventoryWeightAsDecimal":20.0}),
+        ),
+        ("status", 5, Value::Null),
+    ]);
+    let ready = ["works_ready", "realm_ready", "weight_ready"];
+    assert!(ready.iter().all(|key| cli.status()[key] == false));
+    assert_eq!(
+        cli.works().await.unwrap(),
+        json!({"completed_count":1,"works":[
+            {"facility":"연습장","name":"천","state":"NotStarted","completed":false,"remaining_sec":0},
+            {"facility":"연습장","name":"실","state":"InProgress","completed":false,"remaining_sec":27},
+            {"facility":"연습장","name":"가죽","state":"Completed","completed":true,"remaining_sec":0}
+        ]})
+    );
+    assert!(ready.iter().all(|key| cli.status()[key] == true));
+    assert_eq!(cli.realm().await.unwrap(), json!({"server":"가상 서버"}));
+    assert_eq!(
+        cli.weight().await.unwrap(),
+        json!({"current":12.34,"max":20.0})
+    );
+    let state = cli.check().await;
+    assert!(ready.iter().all(|key| state[key] == false));
+}
+
+#[tokio::test]
+async fn unverified_reads_are_disabled_even_if_a_similarly_named_command_exists() {
+    let cli = engine(vec![
+        ("status", 0, Value::Null),
+        (
+            "capabilities",
+            0,
+            json!({"commands":[
+                {"name":"get_inventory","readOnly":true},
+                {"Command":"get_my_info","Description":"Query my character","OutputExample":"Title"},
+                {"Command":"get_altering_works","Description":"Query in-progress and completed altering works",
+                    "OutputExample":"works RemainingSeconds","action":true}
+            ]}),
+        ),
+        ("status", 0, Value::Null),
+        ("status", 0, Value::Null),
+    ]);
+    assert!(cli.works().await.is_err());
+    assert!(cli.realm().await.is_err());
+    assert!(cli.weight().await.is_err());
+    assert_eq!(cli.status()["works_ready"], false);
+    assert_eq!(cli.status()["realm_ready"], false);
+    assert_eq!(cli.status()["weight_ready"], false);
+}
+
+#[tokio::test]
+async fn errors_from_supplementary_queries_do_not_block_stock() {
+    let cli = engine(vec![
+        ("status", 0, Value::Null),
+        ("capabilities", 0, manifest()),
+        (
+            "get_my_info",
+            0,
+            json!({"Title":"가상 칭호","RealmName":"\n"}),
+        ),
+        ("status", 0, Value::Null),
+        ("get_altering_works", 0, json!({"hasMore":true,"works":[]})),
+        ("status", 0, Value::Null),
+        (
+            "get_inventory",
+            2,
+            json!({"CurrentInventoryWeight":1,"MaxInventoryWeight":10}),
+        ),
+        ("status", 0, Value::Null),
+        (
+            "get_currencies",
+            0,
+            json!([{"DisplayName":"골드","Amount":123}]),
+        ),
+        ("get_items", 0, items()),
+    ]);
+    assert!(cli.realm().await.is_err());
+    assert!(cli.works().await.is_err());
+    assert!(cli.weight().await.is_err());
+    let stock = cli.read_stock(Some(profile())).await.unwrap();
+    assert_eq!(stock.gold, Some(123));
+    assert_eq!(stock.payload["locations"]["bag"]["items"][0]["qty"], 11);
+}
+
+#[test]
+fn empty_work_list_is_valid_but_inconsistent_completion_is_not() {
+    assert_eq!(
+        work_report(&json!({"works":[]})).unwrap(),
+        json!({"works":[],"completed_count":0})
+    );
+    let valid = json!({"FacilityName":"연습장","DisplayName":"실","State":"Completed","IsCompleted":true,"RemainingSeconds":0});
+    assert!(work_report(&json!({"works":[valid],"completedCount":0})).is_err());
+    for (key, value) in [
+        ("FacilityName", json!(" ")),
+        ("DisplayName", json!(null)),
+        ("State", json!("Pending")),
+        ("IsCompleted", json!(false)),
+        ("RemainingSeconds", json!(-1)),
+        ("RemainingSeconds", json!(42)),
+    ] {
+        let mut row = valid.clone();
+        row[key] = value;
+        assert!(work_report(&json!({"works":[row]})).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn weights_can_be_over_capacity_but_must_use_one_consistent_scale() {
+    let v = json!({"CurrentInventoryWeight":32,"MaxInventoryWeight":31});
+    assert_eq!(
+        weight_report(&v).unwrap(),
+        json!({"current":32.0,"max":31.0})
+    );
+    for invalid in [
+        json!({"CurrentInventoryWeight":-1,"MaxInventoryWeight":10}),
+        json!({"CurrentInventoryWeight":1,"MaxInventoryWeight":0}),
+        json!({"CurrentInventoryWeightAsDecimal":1,"MaxInventoryWeight":10}),
+        json!({"CurrentInventoryWeight":"inf","MaxInventoryWeight":10}),
+        json!({"CurrentInventoryWeight":1,"MaxInventoryWeight":"NaN"}),
+    ] {
+        assert!(weight_report(&invalid).is_err());
+    }
 }
 
 #[tokio::test]

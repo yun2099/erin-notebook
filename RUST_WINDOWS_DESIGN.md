@@ -1,25 +1,27 @@
-# 에린 수첩 v0.2.2 · Windows Rust 설계와 구현 범위
+# 에린 수첩 v0.3.0 · Windows Rust 설계와 구현 범위
 
 승인된 설계 · 대상 Windows 10/11 x64 · 배포물 `erin-notebook.exe`
 
 [실행 및 빌드 안내](windows-rust/README.md) · [Windows CI](.github/workflows/build-windows.yml)
 
-기존 Python 앱과 DB는 보존한다. Rust 앱은 별도 SQLite DB에 재고 이력, 골드 잔액, 제작·가공 목록을 저장한다. 다단계 계산, 교환·상점 자료 등록, 드랍 통계는 후속 설계다.
+Rust 앱은 SQLite에 재고·골드 이력, 공식 제작·가공 목록과 사용자가 보완한 레시피를 저장한다. **재고 관리**, **레시피 관리**, **가공 계산기**는 같은 DB를 사용한다. 계산 결과와 진행 중인 가공 작업은 별도 테이블에 저장하지 않는다. 물물교환·골드 상점과 드랍 통계는 후속 설계다.
 
 ## 1. Windows 명세와 확인 범위
 
-확인한 `capabilities`에는 31개 명령의 이름·설명·출력 예시가 있었다. 제공된 묶음의 `results`는 비어 있어 실제 응답은 아직 확인하지 못했다. 아래 표는 **명세에서 확인한 출력과 앱의 처리 기준**이다. 이 명세에서 8개를 조회 후보로 허용하고 23개를 제외한다. 실제 목록은 연결된 CLI의 버전에 따라 달라질 수 있다.
+확인한 `capabilities`에는 31개 명령의 이름·설명·출력 예시가 있었다. 이 명세에서 8개를 조회 후보로 허용하고 23개를 제외한다. 실제 목록은 연결된 CLI 버전에 따라 달라질 수 있다.
 
-| 조회 명령 | 출력 예시의 구조 | v0.2.2 처리 |
+v0.2.2의 재고 동기화는 사용자가 실제 Windows 게임 환경에서 확인했다. v0.3.0에서 추가한 서버명 자동완성·가방 무게·가공 현황은 공식 명세의 출력 예시와 모의 응답으로 검증했다.
+
+| 조회 명령 | 출력 예시의 구조 | 앱의 처리 |
 |---|---|---|
 | `get_items` | 품목 배열. `DisplayName`, `Count`, `Location`, `Category`, `CategoryDisplayName`, `IsLocked` | 위치·이름별 수량을 합산해 재고 저장. 잠긴 품목 포함 |
 | `get_currencies` | 재화 배열. `DisplayName`, `Amount` | 캐릭터별 골드만 저장 |
-| `get_inventory` | 현재·최대 가방 무게 객체 | 묶음에서 확인 |
-| `get_my_info` | `RealmName`, `Level`, `LivingSkills` 등 캐릭터 정보 객체 | 묶음에서 확인. 프로필 자동 지정에는 사용하지 않음 |
+| `get_inventory` | 현재·최대 가방 무게 객체 | 접속 캐릭터의 가방 무게 표시. `AsDecimal` 필드 우선 |
+| `get_my_info` | `RealmName`, `Level`, `LivingSkills` 등 캐릭터 정보 객체 | 새 저장 대상의 빈 서버 칸에 `RealmName` 채우기 |
 | `get_gatherable_items` | `items` 배열에 `DisplayName`, `ToolOk` | 묶음에서 현재 채집 대상과 도구 상태 확인 |
 | `get_craftable_items` | `craftingUnlocked`, `items` 배열과 항목별 `Ingredients` | 제작 목록, 1회 산출량·전체 투입 재료, 성공률 저장 |
 | `get_alterable_items` | `items` 배열과 항목별 `MissingIngredients` | 가공 목록, 1회 산출량과 수집 당시 부족 재료 저장 |
-| `get_altering_works` | `completedCount`, `works` 배열에 시설·상태·`RemainingSeconds` 등 | 묶음에서 진행 상황 확인 |
+| `get_altering_works` | `completedCount`, `works` 배열에 시설·상태·`RemainingSeconds` 등 | 가공 현황에서 시설별 대기·진행 중·완료 표시 |
 
 명세에 나온 거래소 시세는 데카 단위이며 조회 조건이 필요하다. 현재 명세로는 물물교환 조건, 골드 상점 가격·일일 및 주간 한도, 가공의 전체 투입량·기본 시간, 공식 드랍 확률과 시도별 결과를 확인할 수 없다. 작업의 남은 시간을 1회 가공 시간으로 사용하지 않는다.
 
@@ -39,7 +41,7 @@
 - 명세의 설명에 따라 `get_items`에 필터와 인수를 보내지 않으면 세 위치의 소모품·음식·재료 전체가 반환된다고 가정한다. 명세상 장비·의상·펫은 범위 밖이다. `inventory`는 가방, `character_storage`는 개인보관함, `account_storage`는 공용보관함이다.
 - 비어 있지 않은 정상 전체 목록으로 판정하면 세 위치의 스냅샷을 함께 갱신한다. 그 안에 항목이 없는 위치는 빈 위치로 기록한다. 전체가 빈 배열, 필터·부분 응답 표시, 다음 페이지 표시, 미지원 위치, 잘못된 수량은 저장을 중단한다. 별도 완료 표시가 없는 응답의 실제 완결성은 게임 화면과 대조해야 한다.
 - `get_currencies`에서 이름이 골드 또는 Gold인 행이 하나이고 `Amount`가 유효하면 같은 실행에 잔액을 저장한다. 골드만 확인되지 않으면 재고는 저장하며 이전 잔액과 시각을 유지한다. 수동 입력과 CLI는 재고 검증·트랜잭션을 공유한다. 기존 DB에는 [CLI 출처 변경](windows-rust/migrations/002_cli_source.sql)과 골드·마스터 테이블을 적용한다.
-- **마스터 데이터 1회 수집**은 저장된 목록을 열고 창 안의 수집 버튼으로 제작·가공을 조회한다. 명세에 따라 두 명령 모두 필터 본문을 생략해 현재 보이는 전체 목록을 요청한다. 각 분류에서 응답에 나온 항목만 교체한다. 미해금, 빈 목록, 형식 오류, 조회 실패 시 해당 분류는 보존한다. 정상인 다른 분류는 갱신할 수 있다.
+- **재고 관리 → 마스터 데이터 1회 수집** 또는 **레시피 관리 → 공식 목록 수집**으로 저장된 목록을 열고 창 안의 수집 버튼으로 제작·가공을 조회한다. 두 명령 모두 필터 본문을 생략해 현재 보이는 전체 목록을 요청한다. 각 분류에서 응답에 나온 항목만 교체한다. 미해금, 빈 목록, 형식 오류, 조회 실패 시 해당 분류는 보존한다. 정상인 다른 분류는 갱신할 수 있다.
 - 제작은 `DisplayName`과 선택적인 `Variant`, `Craftable`, `ProducedPerCraft`, `Ingredients`를 저장한다. 재료에는 이름과 `Required`, `Owned`가 있다. `SuccessRate`와 `CriticalSuccessRate`는 제공된 경우에만 0~100 범위로 기록한다. 가공은 `DisplayName`, `Alterable`, `ProducedPerWork`와 제공된 `MissingIngredients`를 기록한다. 부족 목록이 생략된 항목에 이전 부족분을 남기지 않는다. 두 분류 모두 명세에 있는 `Reason` 코드만 남기고 알 수 없는 필드는 버린다.
 
 ~~~mermaid
@@ -48,14 +50,28 @@ flowchart LR
     C --> B[재고 동기화]
     C --> D[CLI 묶음 받기]
     C --> M[제작·가공 수집]
+    C --> L[가공 현황·서버명·무게 개별 조회]
     M -->|분류별 검증과 병합| T[SQLite 마스터 목록]
+    T --> K[계산용 레시피]
+    A[직접 편집·표 붙여넣기] --> P[SQLite 레시피 편집값]
+    P --> K
+    K --> H[다단계 가공 계산]
     D -->|선택한 명령의 권한과 명세 재확인| E[원본 명세와 조회 응답 JSON 다운로드]
     B -->|저장 대상 지정| R[재고와 골드 조회]
     R --> V[위치와 수량 검증]
     F[파일 가져오기 또는 POST /api/sync] --> V
     V --> S[SQLite 스냅샷]
     S --> U[재고 화면과 CSV]
+    S -->|선택 캐릭터의 확인된 재고| H
 ~~~
+
+### 개별 조회와 저장 범위
+
+서버명, 무게, 가공 현황은 각각 하나의 조회 명령을 실행한다. 재고 동기화는 기존처럼 `get_items`와 지원되는 경우 `get_currencies`만 요청한다. 부가 조회 세 가지는 같은 CLI 직렬 실행 규칙을 따르며 실패해도 재고 저장의 성공 여부에 영향을 주지 않는다.
+
+- 서버명은 신규 저장 대상의 빈 입력란에만 채운다. 서버 조회가 진행되는 동안 사용자가 입력한 값도 덮어쓰지 않는다. 계정과 캐릭터는 자동 선택하지 않는다. 지정한 서버명은 재고 동기화 시 프로필에 저장한다.
+- 무게는 `CurrentInventoryWeightAsDecimal`과 `MaxInventoryWeightAsDecimal`이 모두 없을 때만 기본 필드 쌍을 사용한다. 두 단위를 섞지 않는다. 현재 무게가 최대 무게를 초과해도 그대로 반환한다.
+- 작업 행의 `State`, `IsCompleted`, `RemainingSeconds`를 대조한다. 완료는 남은 시간이 0이어야 하며 상태가 대기 또는 진행 중이면 남은 시간만 보고 완료 처리하지 않는다. `completedCount`가 제공되면 실제 완료 행 수와 비교한다. 완료된 작업의 수령은 게임에서 직접 진행한다.
 
 ### CLI 묶음 다운로드
 
@@ -87,10 +103,13 @@ flowchart LR
 
 | API | 용도 |
 |---|---|
-| `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 즉시 재확인 |
+| `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 `{}`로 즉시 재확인. `inventory_ready`, `profile_required`, `master_ready`, `works_ready`, `realm_ready`, `weight_ready` 포함 |
 | `GET /api/cli/capabilities` | 현재 연결된 공식 CLI의 원본 명세. **명세 파일 받기**에서 `cli-capabilities.json`으로 저장 |
 | `GET /api/cli/overview` | 명세 버전 `revision`, 주제별 `groups`와 명령 ID·이름, 제외 수 `skipped_count` |
 | `POST /api/cli/bundle` | 본문에 `revision`과 `ids` 배열을 전송해 `cli-bundle.json` 다운로드. DB 변경 없음 |
+| `POST /api/cli/realm` | 본문 `{}`. `server` 문자열만 반환 |
+| `POST /api/cli/weight` | 본문 `{}`. 현재 무게 `current`와 최대 무게 `max`를 수치로 반환 |
+| `POST /api/cli/works` | 본문 `{}`. `completed_count`와 `works` 배열 반환. 각 행에 `facility`, `name`, `completed`, `state`, `remaining_sec` 포함 |
 | `POST /api/sync/cli` · `POST /api/sync/direct` | `profile_required`가 참이면 본문에 `account`, `server`, `character` 문자열만 전송. 기존 자동 식별 형식은 `{}` 사용 |
 | `GET /api/master` | 저장한 `craft`, `alter` 각각에 `count`, `updated_at`, `items` 반환 |
 | `POST /api/master/sync` | 본문 `{}`로 지원되는 제작·가공 목록 조회 후 저장. 결과에 `warnings` 추가 |
@@ -107,9 +126,62 @@ flowchart LR
 - 재고 입력에서 형식에 맞지 않는 수량, 음수, 알 수 없는 위치는 거부한다. 같은 `request_id`와 같은 내용의 재시도는 기존 결과를 돌려준다. 내용이 다르면 충돌로 거부한다. 한 번의 저장은 트랜잭션 하나로 처리한다.
 - 성공한 위치만 최신값에 반영한다. 응답은 요청 위치 기준 `ok`, `partial`, `failed`를 구분한다. 이전 정상값을 표시하면 시각과 경고를 붙인다. 미조회 위치가 있으면 확인분 소계만 제공한다.
 
+### 레시피와 가공 계산 API
+
+[레시피 저장](windows-rust/src/recipes.rs) · [항목 검증](windows-rust/src/recipes/model.rs) · [CSV·TSV 처리](windows-rust/src/recipes/table.rs) · [가공 계산](windows-rust/src/planner.rs)
+
+| API | 본문과 결과 |
+|---|---|
+| `GET /api/recipes` | 최신 공식 목록과 편집값을 합친 `recipes` 배열을 반환한다. |
+| `POST /api/recipes/save` | 레시피 객체 하나를 받는다. 새 항목은 `id`를 생략하고 수정은 조회한 `id`를 포함한다. 저장 후 전체 목록을 반환한다. |
+| `POST /api/recipes/remove` | `{"id":"조회한 ID"}`로 직접 등록한 레시피를 삭제하거나 공식 항목의 편집값을 제거한다. 공식 원본은 유지한다. |
+| `POST /api/recipes/import` | `text`에 CSV·TSV 문자열을 넣는다. `apply:false`이면 바뀔 레시피만 미리 보고 `apply:true`이면 한 트랜잭션으로 저장한 뒤 전체 목록을 받는다. |
+| `POST /api/plan` | 목표 레시피와 수량, 선택한 재고 및 시설 조건으로 계산한다. 계산은 DB와 게임을 변경하지 않는다. |
+
+아래는 `POST /api/recipes/save`의 가상 예시다.
+
+~~~json
+{
+  "kind": "alter", "name": "가상 주괴", "yield_qty": 2,
+  "inputs": [{"name": "가상 원목", "qty": 3}],
+  "facility": "용광로", "seconds": 120,
+  "levels": [{"level": 2, "reduction_sec": 10}, {"level": 3, "reduction_sec": 20}]
+}
+~~~
+
+- `kind`는 `alter` 또는 `craft`다. 종류·산출물·변형 조합이 유일하다. `variant`는 표시 문자열이며 `variant_type`은 `none`, `text`, `number`를 구분한다. 공식 항목은 이 조합을 수정할 수 없다. 응답의 `official`과 `edited`는 공식 원본과 사용자 보완 여부를 나타낸다.
+- 1회 산출량과 재료 수량은 1~1조 사이 정수다. 한 레시피에서 재료명 중복은 허용하지 않는다. `seconds:null`은 시간 미정, `0`은 즉시 완료다. 한 시설의 현재 레벨 이하에서 가장 높은 한 단계의 단축량만 기본 시간에서 뺀다.
+- 표의 열은 `종류,산출물,산출량,재료명,재료량,시설,기본시간(초),레벨별단축(초),변형`이다. 종류와 산출물은 필수이며 새 항목은 산출량도 필요하다. 재료마다 한 행을 쓴다. 빈칸은 기존 값을 유지한다. 한 행이라도 재료를 지정하면 그 레시피의 재료 전체를 표의 목록으로 교체한다. 단축 시간은 `2:10|3:20` 형식이다.
+- 제작은 공식 `Ingredients[].Required`를 사용한다. 마스터 수집 당시의 `Owned`로 재고를 덮어쓰지 않는다. 가공은 공식 `MissingIngredients`를 투입량에서 제외한다. 가공 레시피의 투입 재료는 직접 등록해야 한다.
+
+`POST /api/plan`의 요청 예시다. 레시피 ID와 캐릭터 ID는 각각 `/api/recipes`와 `/api/session`에서 조회한 값으로 바꾼다.
+
+~~~json
+{
+  "recipe_id": "조회한 레시피 ID", "qty": 5, "character_id": 1,
+  "mode": "slots", "slots": 2, "shared_slots": false,
+  "levels": {"용광로": 2}, "facility_slots": {"용광로": 2}, "choices": {}
+}
+~~~
+
+| 요청 필드 | 계산 규칙 |
+|---|---|
+| `recipe_id`, `qty` | 필수. 목표 레시피와 최종 보유 수량 1~1조 |
+| `character_id` | 생략하면 보유량 0으로 계산하고 경고한다. 지정하면 가방·개인·공용의 최신 확인분을 이름별로 합산한다. |
+| `choices` | 하위 산출물 이름과 레시피 ID를 연결한다. 여러 후보가 있고 선택을 생략하면 투입 재료가 있는 항목을 우선하고 경고한다. |
+| `levels` | 시설명별 레벨 1~100. 기본값은 1 |
+| `mode` | `serial`은 전체 한 작업씩 처리하는 기본값이다. `facility`는 시설별 한 작업씩 병렬 처리하고 `slots`는 사용자 지정 슬롯을 사용한다. |
+| `slots`, `facility_slots`, `shared_slots` | 슬롯 수는 1~64, 기본값은 2다. 시설별 기본 슬롯 수에 개별 설정을 우선 적용한다. `shared_slots:true`이면 모든 시설이 `slots`개를 공유하고 시설별 설정은 쓰지 않는다. |
+
+1. 하위 가공을 따라가며 순환을 검사한다. 같은 재료의 수요는 모든 상위 작업에서 합친 뒤 재고를 한 번 차감한다. 부족량을 1회 산출량으로 나눠 올림한 횟수만큼 하위 재료 수요를 만든다. 이름이 같은 재고는 다른 변형까지 합산하며 경고를 반환한다.
+2. `raw`에는 레시피가 없는 부족 재료가, `used_stock`에는 사용한 재고가 들어간다. 각 행은 `name`, `needed`, `used`, `missing`을 포함한다. 레시피에 투입 재료가 비어 있으면 `blocked`에 따로 표시하고 그 아래 수요를 추정하지 않는다.
+3. `steps`는 아래 단계부터 작업 순서를 보여 준다. `batches`는 횟수, `produced`와 `extra`는 총산출량과 초과량, `unit_sec`은 단축 후 1회 시간이다. 각 상위 작업은 필요한 모든 하위 작업이 끝난 뒤 시작한다. 독립된 작업은 모드에 따라 동시에 시작할 수 있다. 시설 미입력 항목은 모두 같은 미지정 시설에 배정한다.
+4. `work_sec`은 누적 작업 시간, `elapsed_sec`은 선택한 모드의 경과 시간이다. `times`는 세 모드를 함께 비교하고 단계별 `start_sec`과 `end_sec`은 선택한 모드를 따른다. 필요한 재료나 시간이 미정이면 총시간과 단계별 시작·종료 시각은 `null`이다. 확인한 시간 합계는 `known_work_sec`, 안내는 `warnings`로 제공한다.
+5. 계산은 재료 확보 후의 예상 작업 시간을 다룬다. 이동·임의 대기, 제작 실패나 추가 성공, 현재 진행 중인 작업은 자동 반영하지 않는다. 예상 슬롯 수는 사용자가 정하며 게임에서 실제 작업을 예약하지 않는다.
+
 ## 3. SQLite ERD
 
-[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력과 제작·가공 목록을 추가한다.
+[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력, 제작·가공 목록, 레시피 편집값을 더해 10개 테이블을 사용한다.
 
 ~~~mermaid
 erDiagram
@@ -126,6 +198,12 @@ erDiagram
         text updated_at
         text item_json
     }
+    recipe_edits {
+        text topic PK
+        text display_name PK
+        text variant PK
+        text patch_json
+    }
     locations ||--o{ snapshots : history
     snapshots ||--o{ stock_lines : includes
     items ||--o{ stock_lines : identifies
@@ -141,21 +219,19 @@ erDiagram
 | snapshots | 실행 ID와 위치 ID가 유일. 출처·완료 상태·실패 사유 기록 |
 | stock_lines | 스냅샷과 품목 ID가 복합 기본키. 동일 품목의 여러 스택을 합산 |
 | gold_snapshots | 실행 ID를 기본키로 사용. 잔액 0과 조회 기록 없음을 구분 |
-| master_items | 분류·표시 이름·종류의 복합 기본키. 항목별 최종 수집 시각과 선별한 필드를 JSON으로 저장 |
+| master_items | 분류·표시 이름·변형의 복합 기본키. 항목별 최종 수집 시각과 선별한 필드를 JSON으로 저장 |
+| recipe_edits | 같은 복합 기본키로 공식 항목의 변경값 또는 직접 등록한 항목을 저장. 직접 등록도 가능하도록 공식 원본에 대한 외래 키는 두지 않음 |
 
-마스터 목록은 같은 DB의 모든 프로필이 공유한다. 화면 시각은 해당 분류의 최근 갱신 시각이다. 보유량·성공률·가능 여부는 항목마다 수집 당시 캐릭터와 시점이 다를 수 있다.
+마스터 목록과 레시피 편집값은 같은 DB의 모든 프로필이 공유한다. 공식 목록을 다시 수집해도 변경한 값은 유지되고 수정하지 않은 필드는 최신 공식값을 따른다. 마스터 화면의 시각은 해당 분류의 최근 갱신 시각이다. 보유량·성공률·가능 여부는 항목마다 수집 당시 캐릭터와 시점이 다를 수 있다.
 
-공용보관함은 같은 계정과 서버의 캐릭터가 공유한다. 1차는 선택한 캐릭터의 가방과 개인보관함에 공용 위치를 한 번만 더한다. 이후 전체 캐릭터 합산 시에도 위치 ID를 먼저 중복 제거한다. [넥슨 보관함 안내](https://mabinogimobile.nexon.com/Info/Guide/2751077)
+공용보관함은 같은 계정 별칭과 서버의 캐릭터가 공유한다. 재고와 계산기에서는 선택한 캐릭터의 가방과 개인보관함에 공용 위치를 한 번만 더한다. [넥슨 보관함 안내](https://mabinogimobile.nexon.com/Info/Guide/2751077)
+
+목표 레시피·수량, 시설 레벨과 슬롯 설정, 하위 레시피 선택은 브라우저의 `localStorage`에 캐릭터 ID별로 기억한다. 캐릭터 미선택 시에는 별도 키를 쓴다. 브라우저나 포트가 달라지면 이전 계산 설정을 읽을 수 없지만 같은 DB의 재고와 레시피는 유지된다.
 
 ### 후속 단계의 ERD
 
 ~~~mermaid
 erDiagram
-    profiles ||--o{ facilities : configures
-    items ||--o| recipes : output
-    recipes ||--|{ recipe_lines : inputs
-    items ||--o{ recipe_lines : ingredient
-    recipes ||--o{ recipe_times : duration
     items ||--o{ offers : acquired
     offers ||--o{ offer_lines : payment
     items ||--o{ offer_lines : required
@@ -171,8 +247,6 @@ erDiagram
     items ||--o{ observation_items : obtained
 ~~~
 
-- **가공** — 기존 구조에 맞춰 품목당 한 레시피, 산출 한 종류와 수량, 여러 재료를 지원한다. 목표 보유량에서 재고를 빼고 공통 재료 수요를 합쳐 올림한다. 잉여분을 재사용하며 순환은 거부한다. 현재 시설 레벨별 시간이 없으면 기본 시간을 쓴다.
-- **병렬 계산** — 기본은 한 시설 안에서 순차 처리한다. 서로 다른 시설의 작업은 선행 재료 확보 후 병렬 배치할 수 있다. 별도 가정 모드에서 1~64개의 가상 슬롯을 선택할 수 있게 한다. 누적 작업 시간과 예상 경과 시간을 분리한다. 예약 수와 동시 가공 수를 구분한다. [넥슨 가공 안내](https://mabinogimobile.nexon.com/Info/Guide/2751068)
 - **조달** — 부족한 품목마다 직접 가공의 투입량과 시간, 교환 요구량, 구매 묶음과 골드, 한도 적용 후 남는 부족량을 비교한다. 이용 실적이 없으면 최대 한도와 실제 잔여 여부를 구분한다. CSV·JSON 입출력, Excel·구글 시트 TSV 붙여넣기, 미리보기와 수정을 제공한다.
 - **통계** — 공식 확률은 출처·조건·적용일을 보존한다. 같은 캐릭터와 위치 범위의 전후 기록을 비교하고 소비·이동을 확인한 뒤 누적한다. 총 획득량을 총 시도 수로 나눈 값은 개/회로 표시한다. 성공한 시도 수가 있을 때만 성공률을 별도로 표시한다.
 
@@ -195,6 +269,8 @@ windows-rust/
     connector.rs             구버전 MCP 호환 API
     inventory.rs · inventory/  검증, 트랜잭션 및 시점별 재고 조회
     master.rs · master/      제작·가공 검증과 저장
+    recipes.rs · recipes/    공식 목록과 편집값 병합, 표 미리보기와 저장
+    planner.rs · planner/    다단계 재고 차감, 시설별 시간 계산 및 테스트
     exchange.rs              CSV·TSV 입출력
   migrations/                실행 파일에 포함할 SQL
   web/                       HTML·CSS·JS·SVG
@@ -202,7 +278,7 @@ windows-rust/
   send-sync.ps1              선택 사항인 JSON 전송 도구
 ~~~
 
-기존 화면은 정적 자산으로 재사용하고 1차에서 지원하는 메뉴만 표시한다. `rust-embed`로 웹 자산을 묶고 `rusqlite`의 `bundled`로 SQLite를 포함한다. DB 작업은 Tokio의 비동기 요청 처리를 막지 않도록 분리한다. [rust-embed](https://docs.rs/rust-embed/latest/rust_embed/) · [rusqlite](https://github.com/rusqlite/rusqlite) · [Tokio](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)
+`rust-embed`로 웹 자산을 묶고 `rusqlite`의 `bundled`로 SQLite를 포함한다. DB 작업은 Tokio의 비동기 요청 처리를 막지 않도록 분리한다. [rust-embed](https://docs.rs/rust-embed/latest/rust_embed/) · [rusqlite](https://github.com/rusqlite/rusqlite) · [Tokio](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)
 
 1. DB는 기본적으로 `%LOCALAPPDATA%\ErinNotebook\erin.sqlite3`에 둔다. `--portable`에서는 실행 파일 옆 `data\erin.sqlite3`를 사용한다. 쓰기 권한이 없으면 경로를 안내하고 조용히 다른 DB로 전환하지 않는다.
 2. 준비된 서버의 주소를 기본 브라우저에서 연다. 8000번이 사용 중이면 새 포트와 POST 주소를 화면에 표시한다. 같은 데이터 폴더로 재실행하면 현재 화면을 다시 연다. 종료 버튼을 누르면 진행 중인 요청을 마무리하고 주소 파일과 잠금을 정리한다.
@@ -230,26 +306,21 @@ dumpbin /DEPENDENTS .\target\x86_64-pc-windows-msvc\release\erin-notebook.exe
 
 배포 대상은 `target\x86_64-pc-windows-msvc\release\erin-notebook.exe` 한 개다. [DLL 의존성 검사](https://learn.microsoft.com/en-us/cpp/build/reference/dependents?view=msvc-170)와 함께 Python·Node·개발 도구가 없는 Windows 10/11 x64에서 실행과 재시작, 한글 경로, 브라우저 열기, CSV 왕복을 검증한다. DB와 내보낸 파일은 실행 중 따로 생성된다.
 
-## 5. 단계별 완료 조건
+## 5. 검증 범위
 
-1. **재고 MVP** — 공식 도구 확인과 가능한 조회 경로 연결, JSON 수신, 위치별 스냅샷, 다중 캐릭터 조회, 검색, CSV 입출력, 단일 EXE 배포. 실제 MCP 검증과 모의 테스트 결과를 분리해 보고한다.
-2. **가공 계산기** — 공통 재료·초과 생산·순환·시설별 시간·병렬 슬롯 검증.
-3. **교환·골드 상점** — 표 붙여넣기와 제한 횟수·조달 비용 비교 검증.
-4. **확률·실측** — 출처 이력, 재고 차이 보정, 중복 표본 방지와 가중 집계 검증.
-
-### 단계별 검증 예시
-
-아래는 가상 수치로 작성한 단계별 테스트 시나리오다.
+[Windows 실행 검사](.github/scripts/smoke-windows.ps1)는 게임이 설치되지 않은 환경에서 [모의 CLI](.github/scripts/fixture-cli.rs)를 사용한다. 일반 조회 명세와 Windows 명세를 구분해 검증한다. Windows 모의 명세에는 화면에서 쓰는 조회 7개와 제외 대상 3개, 상태·명세 명령 2개를 넣었다. 실제 게임 대조는 [Windows 확인 절차](WINDOWS_CLI_CHECK.txt)를 따른다.
 
 | 검증 대상 | 입력 | 기대 결과 |
 |---|---|---|
 | CLI 묶음 | 모의 명세에 인수 없는 조회 2개, 변경 명령, 필수 인수가 있는 명령을 포함 | 허용된 조회만 실행. 한글 원본 응답과 제외 사유 보존. 최신 동기화 번호 및 재고 CSV 유지 |
-| Windows 명세 | 검토한 31개 명령의 구조와 대조 | 조회 후보 8개, 제외 23개. 실제 호출 결과는 Windows에서 별도 확인 |
+| Windows 명세 | 검토한 31개 명령의 구조와 대조 | 조회 후보 8개, 제외 23개. 채집 대상은 묶음에서만 조회 |
+| 부가 조회 | 캐릭터 정보, 가방 무게, 진행 중·완료 작업을 모의 응답으로 제공 | 서버명만 반환하고 소수점 무게를 우선 표시. 가공 완료 건수와 남은 시간 대조. 수령 명령 제외 |
+| 표 등록과 시간 | 1회 2개 산출, 기본 120초, 2레벨 단축 10초, 목표 5개 | 미리보기 후 DB 미변경. 등록 후 3회 작업, 순차 330초, 슬롯 2개 220초 |
+| 재고 차감 | 목표 39개, 1회 2개 산출·원목 3개 사용, 세 위치 원목 56개 | 원목 60개 중 56개를 차감하고 4개 부족 |
 | 골드 보존 | 잔액 100 확인 후 재고만 성공하고 재화 조회 실패 | 새 재고와 이전 잔액 100 및 원래 조회 시각 표시 |
 | 마스터 병합 | 제작 미해금, 가공은 기존 항목의 부족 목록 생략 | 제작 보존. 갱신한 가공 항목의 과거 부족분 삭제 |
 | 선택 검증 | 허용된 명령 ID와 임의 문자열을 함께 제출 | HTTP 422 응답. 선택한 명령 전체를 실행하지 않음 |
-| 공용 중복과 이동 | 같은 계정·서버에서 A 가방 2개, B 가방 4개, 공용 10개, 개인은 모두 0개. 이후 공용에서 A로 3개 이동 | 캐릭터 전체 합산은 전후 16개, A 가방과 공용의 합은 전후 12개, 획득량은 0개 |
+| 공용보관함 | 같은 계정·서버에서 A 가방 2개, B 가방 4개, 공용 10개, 개인은 모두 0개 | A로 조회하면 12개, B로 조회하면 14개 |
 | 불완전하거나 늦은 응답 | 가방 5개 조회 성공 후 2개만 담긴 불완전 응답 수신. 이후 더 오래된 1개짜리 정상 기록 수신 | 최근 정상값 5개 유지. 이전 시점의 기록은 이력으로 보관 |
 | 공통 하위 재료 | 두 상위 작업이 같은 중간재를 3개씩 사용. 중간재 재고 1개, 1회 산출 2개 | 필요량 6개에서 재고를 한 번 차감. 3회 가공하고 1개 남음 |
 | 시설 병렬 처리 | 독립된 제련 30초 2회와 목공 50초 1회가 끝나면 조립 20초 1회 시작 | 순차 130초, 시설별 80초, 가상 동시 슬롯 3개에서 70초 |
-| 실측 표본 누적 | 5회에 0개, 다음 3회에 4개 획득. 획득에 성공한 시도 횟수는 미입력 | 총 8회, 회당 0.5개. 성공 확률은 미표시 |

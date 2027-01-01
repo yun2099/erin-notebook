@@ -121,11 +121,21 @@ fn extract(mut v: Value, command: &str) -> Result<Value, String> {
         {
             return Err(format!("{command} 응답의 명령 이름이 다릅니다."));
         }
-        if v.is_array()
-            || v.get("items").is_some()
-            || v.get("Items").is_some()
-            || v.get("craftingUnlocked").is_some()
-        {
+        let is_payload = match command {
+            "get_altering_works" => v.get("works").is_some(),
+            "get_my_info" => v.get("RealmName").is_some(),
+            "get_inventory" => {
+                v.get("CurrentInventoryWeightAsDecimal").is_some()
+                    || v.get("CurrentInventoryWeight").is_some()
+            }
+            _ => {
+                v.is_array()
+                    || v.get("items").is_some()
+                    || v.get("Items").is_some()
+                    || v.get("craftingUnlocked").is_some()
+            }
+        };
+        if is_payload {
             if total.is_some_and(|n| rows(&v).is_none_or(|list| list.len() as u64 != n)) {
                 return Err("전체 재고가 도착하지 않아 저장하지 않았습니다.".into());
             }
@@ -197,6 +207,67 @@ fn gold(v: &Value) -> Option<i64> {
     matched.next().is_none().then_some(amount)
 }
 
+fn label(v: &Value) -> Option<&str> {
+    v.as_str()
+        .filter(|s| s.chars().count() <= 160 && !s.chars().any(char::is_control))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn work_report(v: &Value) -> Result<Value, String> {
+    let list = v["works"].as_array().ok_or("가공 작업 목록이 없습니다.")?;
+    let mut completed_count = 0;
+    let mut works = Vec::with_capacity(list.len());
+    for row in list {
+        let name = label(&row["DisplayName"]).ok_or("가공 작업 품목명이 없습니다.")?;
+        let facility = label(&row["FacilityName"]).ok_or("가공 시설명이 없습니다.")?;
+        let completed = row["IsCompleted"]
+            .as_bool()
+            .ok_or("가공 완료 여부를 확인할 수 없습니다.")?;
+        let state = row["State"].as_str().ok_or("가공 상태가 없습니다.")?;
+        let remaining =
+            quantity(&row["RemainingSeconds"]).ok_or("남은 가공 시간을 확인할 수 없습니다.")?;
+        match (state, completed, remaining) {
+            ("Completed", true, 0) => completed_count += 1,
+            ("InProgress" | "NotStarted", false, _) => (),
+            _ => return Err("가공 상태와 완료 여부 또는 남은 시간이 일치하지 않습니다.".into()),
+        }
+        works.push(json!({
+            "facility":facility,"name":name,"completed":completed,"state":state,"remaining_sec":remaining
+        }));
+    }
+    if v.get("completedCount")
+        .is_some_and(|n| quantity(n) != Some(completed_count))
+    {
+        return Err("완료한 가공 수와 작업 목록이 일치하지 않습니다.".into());
+    }
+    Ok(json!({"works":works,"completed_count":completed_count}))
+}
+
+fn weight_number(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.parse::<f64>().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn weight_report(v: &Value) -> Result<Value, String> {
+    // Keep the pair in the same units, including when the bag is overweight.
+    let dec = (
+        &v["CurrentInventoryWeightAsDecimal"],
+        &v["MaxInventoryWeightAsDecimal"],
+    );
+    let (current, max) = if dec.0.is_null() && dec.1.is_null() {
+        (&v["CurrentInventoryWeight"], &v["MaxInventoryWeight"])
+    } else {
+        dec
+    };
+    let current = weight_number(current).ok_or("현재 가방 무게를 확인할 수 없습니다.")?;
+    let max = weight_number(max)
+        .filter(|n| *n > 0.0)
+        .ok_or("최대 가방 무게를 확인할 수 없습니다.")?;
+    Ok(json!({"current":current, "max":max}))
+}
+
 fn stock(profile: Profile, items: &Value, at: &str) -> Result<Value, String> {
     let list = rows(items)
         .filter(|a| !a.is_empty())
@@ -233,6 +304,30 @@ fn stock(profile: Profile, items: &Value, at: &str) -> Result<Value, String> {
 }
 
 impl Engine {
+    async fn single_read(&self, command: &'static str) -> Result<Value, String> {
+        let mut results = self.windows_reads(&[command]).await?;
+        response(&mut results, command)
+    }
+
+    pub async fn works(&self) -> Result<Value, String> {
+        work_report(&self.single_read("get_altering_works").await?)
+    }
+
+    pub async fn realm(&self) -> Result<Value, String> {
+        let info = self.single_read("get_my_info").await?;
+        // Only the server label belongs in the profile suggestion. Title and
+        // the rest of the character's stats stay out of the HTTP response.
+        let name = &info["RealmName"];
+        let server = label(name)
+            .or_else(|| label(&name["Value"]))
+            .ok_or("서버 이름을 확인할 수 없습니다.")?;
+        Ok(json!({"server":server}))
+    }
+
+    pub async fn weight(&self) -> Result<Value, String> {
+        weight_report(&self.single_read("get_inventory").await?)
+    }
+
     pub async fn read_stock(&self, profile: Option<Profile>) -> Result<StockRead, String> {
         let Some(profile) = profile else {
             return Ok(StockRead {

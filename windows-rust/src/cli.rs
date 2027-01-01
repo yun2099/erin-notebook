@@ -37,6 +37,9 @@ struct Snapshot {
     plan: Option<Arc<Plan>>,
     profile_required: bool,
     master_ready: bool,
+    works_ready: bool,
+    realm_ready: bool,
+    weight_ready: bool,
 }
 
 impl Snapshot {
@@ -50,6 +53,9 @@ impl Snapshot {
             plan: None,
             profile_required: false,
             master_ready: false,
+            works_ready: false,
+            realm_ready: false,
+            weight_ready: false,
         }
     }
 
@@ -76,6 +82,9 @@ impl Snapshot {
             plan,
             profile_required,
             master_ready,
+            works_ready: reads.supports("get_altering_works"),
+            realm_ready: reads.supports("get_my_info"),
+            weight_ready: reads.supports("get_inventory"),
             ..Self::new("connected", message)
         }
     }
@@ -176,6 +185,7 @@ impl Engine {
         json!({"state":s.state,"message":s.message,"checked_at":s.checked_at,
             "capabilities_ready":s.capabilities.is_some(),"inventory_ready":s.plan.is_some() || s.profile_required,
             "profile_required":s.profile_required,"master_ready":s.master_ready,
+            "works_ready":s.works_ready,"realm_ready":s.realm_ready,"weight_ready":s.weight_ready,
             "busy":self.syncing.try_lock().is_err()})
     }
 

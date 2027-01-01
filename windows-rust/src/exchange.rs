@@ -92,7 +92,7 @@ pub fn export_csv(owner: &Value, stock: &Value) -> Result<Vec<u8>, String> {
         .map_err(|_| "CSV 파일을 완성할 수 없습니다.".to_owned())
 }
 
-fn quantity(text: &str) -> Option<u64> {
+pub(crate) fn quantity(text: &str) -> Option<u64> {
     // Allow plain integers or properly grouped thousands, including Excel TSV.
     if text.is_empty() || text.len() > 17 {
         return None;
@@ -114,7 +114,7 @@ fn quantity(text: &str) -> Option<u64> {
 
 // The csv crate accepts unfinished quoted fields. A truncated file must never
 // become a complete location snapshot just because its last field looks valid.
-fn check_quotes(text: &str, delimiter: u8) -> Result<(), String> {
+pub(crate) fn check_quotes(text: &str, delimiter: u8) -> Result<(), String> {
     let mut bytes = text.bytes().peekable();
     let mut start = true;
     while let Some(ch) = bytes.next() {

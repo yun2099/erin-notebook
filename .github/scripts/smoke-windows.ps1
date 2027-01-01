@@ -197,8 +197,56 @@ function Assert-WindowsReads($logFile, [string[]]$expected) {
     }
 }
 
+function Test-RecipePlan($baseUrl, $post, $characterId) {
+    $header = '종류', '산출물', '산출량', '재료명', '재료량', '시설', '기본시간(초)', '레벨별단축(초)', '변형'
+    $recipe = '가공', '가상 주괴', '2', '가상 원목', '3', '용광로', '120', '2:10|3:20', ''
+    $tsv = ($header -join "`t") + "`r`n" + ($recipe -join "`t")
+    $body = @{ text = $tsv; apply = $false } | ConvertTo-Json -Compress
+    $preview = Invoke-RestMethod @http @post -Uri "$baseUrl/api/recipes/import" -Body $body
+    if ($preview.recipes.Count -ne 1 -or $preview.recipes[0].name -cne '가상 주괴' -or
+        $preview.recipes[0].seconds -ne 120) {
+        throw 'Incorrect spreadsheet preview.'
+    }
+    $before = Invoke-RestMethod @http -Uri "$baseUrl/api/recipes"
+    if (@($before.recipes | Where-Object { $_.name -ceq '가상 주괴' }).Count) {
+        throw 'The spreadsheet preview unexpectedly saved a recipe.'
+    }
+    $body = @{ text = $tsv; apply = $true } | ConvertTo-Json -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/recipes/import" -Body $body
+    $target = @($book.recipes | Where-Object { $_.name -ceq '가상 주괴' })
+    if ($target.Count -ne 1 -or !$target[0].id) { throw 'Missing imported recipe.' }
+
+    $plan = @{
+        recipe_id = $target[0].id
+        character_id = $characterId
+        levels = @{ '용광로' = 2 }
+        qty = 5
+        slots = 2
+    }
+    foreach ($mode in 'serial', 'slots') {
+        $plan.mode = $mode
+        $body = $plan | ConvertTo-Json -Depth 4 -Compress
+        $result = Invoke-RestMethod @http @post -Uri "$baseUrl/api/plan" -Body $body
+        $elapsed = if ($mode -ceq 'serial') { 330 } else { 220 }
+        if ($result.steps.Count -ne 1 -or $result.steps[0].name -cne '가상 주괴' -or
+            $result.steps[0].batches -ne 3 -or $result.raw.Count -ne 0 -or
+            $result.work_sec -ne 330 -or $result.elapsed_sec -ne $elapsed) {
+            throw "Unexpected inventory deduction, level reduction, or $mode duration."
+        }
+    }
+    # Twenty batches consume 60 logs, of which 56 are already stored across three locations.
+    $plan.qty = 39
+    $body = $plan | ConvertTo-Json -Depth 4 -Compress
+    $shortage = Invoke-RestMethod @http @post -Uri "$baseUrl/api/plan" -Body $body
+    if ($shortage.raw.Count -ne 1 -or $shortage.raw[0].name -cne '가상 원목' -or
+        $shortage.raw[0].needed -ne 60 -or $shortage.raw[0].used -ne 56 -or $shortage.raw[0].missing -ne 4) {
+        throw 'Planner did not deduct the full stored stock.'
+    }
+}
+
 function Test-WindowsFixture($baseUrl, $post, $logFile) {
-    $names = @('get_items', 'get_currencies', 'get_alterable_items', 'get_craftable_items')
+    $primary = @('get_items', 'get_currencies', 'get_alterable_items', 'get_craftable_items')
+    $names = $primary + @('get_altering_works', 'get_my_info', 'get_inventory')
     $overview = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/overview"
     $ids = @(Get-FixtureIds $overview $names)
     $startup = @(Get-Content -LiteralPath $logFile)
@@ -212,8 +260,8 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
 
     $selection = @{ revision = $overview.revision; ids = $ids } | ConvertTo-Json -Compress
     $bundle = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/bundle" -Body $selection
-    if ($bundle.capabilities.commands.Count -ne 8 -or $bundle.results.Count -ne $names.Count) {
-        throw 'The Windows bundle must preserve the manifest and include only the four selected reads.'
+    if ($bundle.capabilities.commands.Count -ne 12 -or $bundle.results.Count -ne $names.Count) {
+        throw 'The Windows bundle must preserve the manifest and include only the seven selected reads.'
     }
     foreach ($name in $names) {
         $read = @($bundle.results | Where-Object { $_.name -ceq $name -and $_.ok -eq $true })
@@ -222,7 +270,7 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
             throw 'The raw inventory must include all four stacks.'
         }
     }
-    foreach ($excluded in 'execute_crafting', 'get_unknown_items') {
+    foreach ($excluded in 'execute_crafting', 'complete_altering_work', 'get_unknown_items') {
         $reasons = @($bundle.skipped | Where-Object { $_.name -ceq $excluded -and $_.reason })
         if (!$reasons.Count) { throw "No reason for skipping $excluded." }
     }
@@ -248,6 +296,24 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
         $master.craft.items[0].Ingredients[0].Required -ne 2 -or
         $master.alter.items[0].DisplayName -cne '가상 목재' -or $master.alter.items[0].ProducedPerWork -ne 2) {
         throw 'The crafting or processing list does not match the Windows fixture.'
+    }
+    Test-RecipePlan $baseUrl $post $sync.character_id
+    Assert-WindowsReads $logFile ($names + $primary)
+
+    $jobs = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/works" -Body '{}'
+    if ($jobs.works.Count -ne 2 -or $jobs.completed_count -ne 1 -or
+        $jobs.works[0].facility -cne '가상 작업대' -or $jobs.works[0].name -cne '가상 목재' -or
+        $jobs.works[0].state -cne 'InProgress' -or $jobs.works[0].remaining_sec -ne 83 -or
+        $jobs.works[0].completed -ne $false -or $jobs.works[1].completed -ne $true) {
+        throw 'Incorrect processing work status.'
+    }
+    $realm = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/realm" -Body '{}'
+    if ($realm.server -cne '가상 서버' -or @($realm.PSObject.Properties).Count -ne 1) {
+        throw 'Realm lookup should return only the server name.'
+    }
+    $weight = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/weight" -Body '{}'
+    if ($weight.current -ne 3.25 -or $weight.max -ne 60) {
+        throw 'The bag weight should use the decimal values.'
     }
     Assert-WindowsReads $logFile ($names + $names)
 }
@@ -384,12 +450,13 @@ try {
         $post.Headers.Origin = $baseUrl
         $logFile = Join-Path $cliBin 'windows-calls.log'
         $state = Wait-Fixture $app $baseUrl $logFile
-        if (!$state.inventory_ready -or !$state.profile_required -or !$state.master_ready) {
-            throw 'The Windows inventory and master data schemas were not recognized.'
+        if (!$state.inventory_ready -or !$state.profile_required -or !$state.master_ready -or
+            !$state.works_ready -or !$state.realm_ready -or !$state.weight_ready) {
+            throw 'The Windows read-only command schemas were not recognized.'
         }
         Test-WindowsFixture $baseUrl $post $logFile
         Stop-PortableServer $app $baseUrl
-        Write-Host 'Windows CLI bundle, inventory, gold and master data smoke tests passed.'
+        Write-Host 'Windows CLI bundle, stock, gold, master data, planner and live status tests passed.'
     }
 } finally {
     if ($null -ne $listener) { $listener.Stop() }

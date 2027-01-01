@@ -42,7 +42,7 @@ impl Engine {
         }
         let selection = catalog.windows_selection(names);
         if selection.ids.is_empty() {
-            return Err("지원되는 마스터 데이터 조회 명령이 없습니다.".into());
+            return Err("공식 CLI에서 요청한 조회 명령을 확인할 수 없습니다.".into());
         }
         let mut file = self.run_selected(state, &selection).await?;
         Ok(file["results"].take())

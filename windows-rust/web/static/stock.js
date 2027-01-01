@@ -97,12 +97,14 @@ export function renderStock(refresh){
         </div>
       </div>
       <div class="cli-links">
+        <button type="button" id="showWorks" aria-haspopup="dialog">${icon('clock',17)}가공 현황</button>
         <button type="button" id="masterHelp" aria-haspopup="dialog">${icon('sheet',17)}마스터 데이터 1회 수집</button>
         <button type="button" class="plain" id="openBundle" aria-haspopup="dialog">${icon('download',16)}CLI 묶음 받기</button>
       </div>
     </section>
     <p id="syncWarning" class="warn" role="status" hidden></p>
     <div class="stores">${keys.map(card).join('')}${goldCard()}</div>
+    <div id="bagWeight" hidden></div>
     ${warn?`<p class="warn">${warn}</p>`:''}
     <section class="panel"><div class="bar"><h2>보유 재료 <span id="count" class="badge"></span></h2>
     <div class="filters"><label class="search">${icon('search')}<input id="search" type="search" aria-label="아이템 검색" placeholder="아이템 검색" value="${esc(query)}"></label>

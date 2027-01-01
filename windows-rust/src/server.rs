@@ -120,7 +120,7 @@ pub async fn serve(
     {
         let db = connect(&db_path)?;
         inventory::initialize(&db)?;
-        crate::master::initialize(&db)?;
+        crate::recipes::initialize(&db)?;
     }
     let (stop, mut stopping) = watch::channel(false);
     let cli = Arc::new(Engine::new());

@@ -59,7 +59,7 @@ export function openMaster(collect,check,openBundle){
     </div>
     <p id="masterHint"></p>
     <div id="masterList"></div>
-    <p class="scope-info">현재 명세에는 1회 가공 소요 시간, 물물교환 조건, 골드 상점 목록이 없습니다. 가공 진행 현황과 남은 시간은 ${button('masterBundle','CLI 묶음 받기','download','plain')}에서 확인할 수 있습니다.</p>
+    <p class="scope-info">전체 투입 재료와 1회 소요 시간은 레시피 관리에서 보완하세요. ${button('masterBundle','CLI 묶음 받기','download','plain')}</p>
   </div>`);
   const root=$('#masterPanel'),notice=$('#masterNotice');
   let data,kind='craft',page=1,sequence=0;

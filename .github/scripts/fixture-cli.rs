@@ -37,6 +37,13 @@ const WINDOWS_CAPABILITIES: &str = r#"{"commands":[
      "OutputExample":"{\"items\":[{\"DisplayName\":\"예시\",\"ProducedPerWork\":1,\"MissingIngredients\":[]}]}","BodyExample":"{}"},
     {"Command":"get_craftable_items","Description":"List crafting recipes in a fixture",
      "OutputExample":"{\"items\":[{\"DisplayName\":\"예시\",\"ProducedPerCraft\":1,\"Ingredients\":[]}]}","BodyExample":"{}"},
+    {"Command":"get_altering_works","Description":"Query in-progress and completed altering works in a fixture",
+     "OutputExample":"{\"completedCount\":0,\"works\":[{\"DisplayName\":\"예시\",\"FacilityName\":\"시설\",\"State\":\"InProgress\",\"IsCompleted\":false,\"RemainingSeconds\":8}]}","BodyExample":"{}"},
+    {"Command":"get_my_info","Description":"Query my character in a fixture",
+     "OutputExample":"{\"RealmName\":\"예시\",\"LivingSkills\":[]}","BodyExample":"{}"},
+    {"Command":"get_inventory","Description":"Query current/max inventory weight in a fixture",
+     "OutputExample":"{\"CurrentInventoryWeight\":100,\"CurrentInventoryWeightAsDecimal\":1,\"MaxInventoryWeight\":200,\"MaxInventoryWeightAsDecimal\":2}","BodyExample":"{}"},
+    {"Command":"complete_altering_work","Description":"Unsupported collection action","OutputExample":"{}","BodyExample":"{}"},
     {"Command":"execute_crafting","Description":"Unsupported action","OutputExample":"{}","BodyExample":"{\"amount\":1}"},
     {"Command":"get_unknown_items","Description":"List owned items in fixture storage",
      "OutputExample":"[{\"DisplayName\":\"예시\",\"Count\":1,\"Location\":\"inventory\"},{\"Location\":\"account_storage\"},{\"Location\":\"character_storage\"}]","BodyExample":"{}"}
@@ -55,6 +62,13 @@ const CRAFT: &str = r#"{"craftingUnlocked":true,"items":[{
     "DisplayName":"가상 탁자","Craftable":true,"ProducedPerCraft":1,"SuccessRate":90,
     "Ingredients":[{"DisplayName":"가상 목재","Required":2,"Owned":3}]
 }]}"#;
+const WORKS: &str = r#"{"completedCount":1,"works":[
+    {"DisplayName":"가상 목재","FacilityName":"가상 작업대","State":"InProgress","IsCompleted":false,"RemainingSeconds":83},
+    {"DisplayName":"가상 유리","FacilityName":"가상 화로","State":"Completed","IsCompleted":true,"RemainingSeconds":0}
+]}"#;
+const INFO: &str = r#"{"Title":"가상 칭호","RealmName":"가상 서버","LivingSkills":[]}"#;
+const WEIGHT: &str = r#"{"CurrentInventoryWeight":325,"CurrentInventoryWeightAsDecimal":3.25,
+    "MaxInventoryWeight":6000,"MaxInventoryWeightAsDecimal":60}"#;
 
 fn main() -> io::Result<ExitCode> {
     let windows = match env::var("ERIN_CI_FIXTURE").as_deref() {
@@ -83,6 +97,9 @@ fn main() -> io::Result<ExitCode> {
         (true, "get_currencies", None) => CURRENCIES,
         (true, "get_alterable_items", None) => ALTER,
         (true, "get_craftable_items", None) => CRAFT,
+        (true, "get_altering_works", None) => WORKS,
+        (true, "get_my_info", None) => INFO,
+        (true, "get_inventory", None) => WEIGHT,
         _ => {
             log.write_all(b"unexpected\n")?;
             return Ok(ExitCode::FAILURE);
