@@ -271,3 +271,31 @@ fn simultaneous_retries_are_saved_once_after_reopening() {
         .exists([])
         .unwrap());
 }
+
+#[test]
+fn upgrades_v1_without_losing_snapshot_links_or_request_ids() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let mut old = bag(11);
+    old["request_id"] = json!("original");
+    let saved = sync(&mut db, &old).unwrap();
+    initialize(&db).unwrap();
+    assert_eq!(
+        1,
+        db.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    );
+    assert_eq!(sync(&mut db, &old).unwrap(), saved);
+    let mut fresh = bag(22);
+    fresh["source"] = json!("cli");
+    sync(&mut db, &fresh).unwrap();
+    initialize(&db).unwrap();
+    assert_eq!(inventory(&db, 1, Some(1)).unwrap()["rows"][0]["bag"], 11);
+    assert_eq!(inventory(&db, 1, None).unwrap()["rows"][0]["bag"], 22);
+    assert_eq!(history(&db, 1).unwrap()[0]["source"], "cli");
+    assert!(!db
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap());
+}

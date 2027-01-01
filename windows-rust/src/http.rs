@@ -1,5 +1,5 @@
-//! One loopback API for the browser, an AI-tool JSON push, and MCP reads.
-use crate::{connector, exchange, inventory, server::connect};
+//! One loopback API for the official CLI, the browser and optional imports.
+use crate::{cli::Engine, connector, exchange, inventory, server::connect};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
     http::{header, HeaderValue, Method, StatusCode, Uri},
@@ -21,6 +21,7 @@ struct Assets;
 
 #[derive(Clone)]
 struct App {
+    cli: Arc<Engine>,
     path: PathBuf,
     config: PathBuf,
     stop: watch::Sender<bool>,
@@ -92,7 +93,17 @@ fn payload(body: Body) -> Result<Value, Failure> {
 }
 
 pub fn router(path: PathBuf, port: u16, stop: watch::Sender<bool>) -> Router {
+    router_with_cli(path, port, stop, Arc::new(Engine::new()))
+}
+
+pub(crate) fn router_with_cli(
+    path: PathBuf,
+    port: u16,
+    stop: watch::Sender<bool>,
+    cli: Arc<Engine>,
+) -> Router {
     let app = App {
+        cli,
         config: path.with_file_name("connector.json"),
         path,
         stop,
@@ -100,11 +111,16 @@ pub fn router(path: PathBuf, port: u16, stop: watch::Sender<bool>) -> Router {
     };
     Router::new()
         .route("/api/session", get(session))
+        .route("/api/cli/status", get(cli_status))
+        .route("/api/cli/check", post(cli_check))
+        .route("/api/cli/capabilities", get(cli_capabilities))
+        .route("/api/sync/cli", post(cli_sync))
         .route("/api/sync", post(sync))
         .route("/api/sync/preview", post(preview))
         .route("/api/sync/csv", post(csv_preview))
         .route("/api/mcp/tools", post(tools))
-        .route("/api/sync/direct", post(direct))
+        .route("/api/mcp/sync", post(direct))
+        .route("/api/sync/direct", post(cli_sync))
         .route("/api/inventory", get(stock))
         .route("/api/history", get(history))
         .route("/api/inventory.csv", get(export))
@@ -185,20 +201,51 @@ async fn asset(uri: Uri) -> Response {
 
 async fn session(State(app): State<App>) -> ApiResult {
     let path = app.config.clone();
+    let cli = app.cli.status();
     let data=app.database(move|db|{
-        let (connected,direct)=connector::availability(&path);
+        let (mcp_configured,mcp_ready)=connector::availability(&path);
         let tx=db.transaction().map_err(|_|"재고 상태를 조회하지 못했습니다.")?;
         let latest=tx.query_row("SELECT id,character_id FROM sync_runs ORDER BY id DESC LIMIT 1",[],|r|
             Ok(json!({"id":r.get::<_,i64>(0)?,"character_id":r.get::<_,i64>(1)?})))
             .optional().map_err(|_|"최근 동기화 기록을 확인하지 못했습니다.")?;
         let characters=inventory::characters(&tx)?;
-        Ok(json!({"characters":characters,"latest":latest,"connected":connected,"direct":direct}))
+        Ok(json!({"characters":characters,"latest":latest,"connected":cli["state"]=="connected",
+            "direct":cli["inventory_ready"],"mcp_configured":mcp_configured,"mcp_ready":mcp_ready}))
     }).await?;
     Ok(Json(data))
 }
 
 async fn sync(State(app): State<App>, body: Body) -> ApiResult {
     app.store(payload(body)?).await
+}
+
+async fn cli_status(State(app): State<App>) -> Json<Value> {
+    Json(app.cli.status())
+}
+
+async fn cli_check(State(app): State<App>, Json(_): Json<Empty>) -> Json<Value> {
+    Json(app.cli.check().await)
+}
+
+async fn cli_capabilities(State(app): State<App>) -> ApiResult {
+    let data = app.cli.capabilities().ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            "연결 후 지원 명령 목록이 준비되면 확인할 수 있습니다.".into(),
+        )
+    })?;
+    Ok(Json((*data).clone()))
+}
+
+async fn cli_sync(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    let _guard = app.cli.syncing.try_lock().map_err(|_| {
+        Failure(
+            StatusCode::CONFLICT,
+            "이미 재고를 조회하고 있습니다.".into(),
+        )
+    })?;
+    let data = app.cli.read().await.map_err(Failure::invalid)?;
+    app.store(data).await
 }
 async fn preview(body: Body) -> ApiResult {
     let value = payload(body)?;

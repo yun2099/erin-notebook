@@ -16,6 +16,7 @@ use std::collections::HashMap;
 pub use read::{characters, history, inventory};
 
 const SCHEMA: &str = include_str!("../migrations/001_inventory.sql");
+const CLI_SCHEMA: &str = include_str!("../migrations/002_cli_source.sql");
 
 fn db_error(error: rusqlite::Error) -> String {
     use rusqlite::ErrorCode;
@@ -28,11 +29,27 @@ fn db_error(error: rusqlite::Error) -> String {
 }
 
 pub fn initialize(db: &Connection) -> Result<(), String> {
-    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
+    // This startup connection is private until migration and the integrity
+    // check finish. SQLite requires foreign_keys OFF when rebuilding a parent.
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;")
         .map_err(db_error)?;
-    let tx = db.unchecked_transaction().map_err(db_error)?;
-    tx.execute_batch(SCHEMA).map_err(db_error)?;
-    tx.commit().map_err(db_error)
+    let result = (|| -> rusqlite::Result<()> {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(SCHEMA)?;
+        let supports_cli:bool = tx.query_row(
+            "SELECT instr(sql, '''cli''') > 0 FROM sqlite_schema WHERE type='table' AND name='sync_runs'",
+            [], |r| r.get(0))?;
+        if !supports_cli {
+            tx.execute_batch(CLI_SCHEMA)?;
+            if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        tx.commit()
+    })();
+    db.pragma_update(None, "foreign_keys", true)
+        .map_err(db_error)?;
+    result.map_err(db_error)
 }
 
 pub fn validate(payload: &Value) -> Result<(), String> {

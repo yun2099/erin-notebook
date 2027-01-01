@@ -1,4 +1,5 @@
 //! UI-independent inventory service for the local browser application.
+mod cli;
 mod connector;
 pub mod exchange;
 pub mod http;

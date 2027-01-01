@@ -5,12 +5,14 @@ export const when=value=>value?new Date(value).toLocaleString('ko-KR',{month:'nu
 const names={stock:'재고 관리'};
 export const places={bag:'가방',personal:'개인보관함',shared:'공용보관함'};
 export const keys=Object.keys(places);
-export const source={mcp:'MCP',manual:'직접 입력',csv:'표 가져오기'};
+export const source={cli:'공식 CLI',mcp:'MCP',manual:'직접 입력',csv:'표 가져오기'};
 const paths={
   down:'M6 9l6 6 6-6',left:'M15 18l-6-6 6-6',right:'M9 18l6-6-6-6',close:'M6 6l12 12M6 18 18 6',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
   sync:'M3 11a9 9 0 0 1 15.7-5L21 9M21 3v6h-6M21 13a9 9 0 0 1-15.7 5L3 15M3 21v-6h6',
   download:'M12 3v12M7 10l5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
+  upload:'M12 15V3M7 8l5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.25',
   history:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v6l3 2',
   trend:'M4 18l6-7 4 4 7-9M15 6h6v6', plus:'M5 12h14M12 5v14',
   sheet:'M8 4H6a2 2 0 0 0-2 2v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V6a2 2 0 0 0-2-2h-2M8 3h8v4H8ZM8 12h8M8 16h6',
@@ -83,4 +85,4 @@ export function readFile(){
     box.dispatchEvent(new Event('input'));
   });
 }
-export const state={id:null,characters:[],stock:null,connected:false,direct:false};
+export const state={id:null,characters:[],stock:null};

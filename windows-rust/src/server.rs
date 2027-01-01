@@ -1,4 +1,4 @@
-use crate::{http, inventory};
+use crate::{cli::Engine, http, inventory};
 use rusqlite::Connection;
 use std::{
     env,
@@ -6,6 +6,7 @@ use std::{
     io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch};
@@ -118,7 +119,8 @@ pub async fn serve(
     let db_path = instance.folder.join("erin.sqlite3");
     inventory::initialize(&connect(&db_path)?)?;
     let (stop, mut stopping) = watch::channel(false);
-    let app = http::router(db_path, addr.port(), stop);
+    let cli = Arc::new(Engine::new());
+    let app = http::router_with_cli(db_path, addr.port(), stop, cli.clone());
     let url = format!("http://{addr}");
     instance
         .publish(&url)
@@ -127,6 +129,8 @@ pub async fn serve(
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             tokio::select! {
+                // Dropping the monitor also stops an in-flight status probe.
+                _=cli.monitor()=>{},
                 _=stopping.changed()=>{},
                 _=async {
                     // The GUI release may have no console for Ctrl+C.

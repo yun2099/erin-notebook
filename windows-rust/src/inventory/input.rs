@@ -86,8 +86,8 @@ impl Payload {
         if let Some(key) = &mut p.request_id {
             clean(key, "request_id", false)?;
         }
-        if !matches!(p.source.as_str(), "mcp" | "manual" | "csv") {
-            return Err("출처는 mcp, manual, csv 중 하나여야 합니다.".into());
+        if !matches!(p.source.as_str(), "cli" | "mcp" | "manual" | "csv") {
+            return Err("출처는 cli, mcp, manual, csv 중 하나여야 합니다.".into());
         }
         if let Some(when) = &mut p.captured_at {
             let date = DateTime::parse_from_rfc3339(when)

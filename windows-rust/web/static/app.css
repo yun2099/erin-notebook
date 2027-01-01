@@ -38,6 +38,31 @@ nav button:enabled:hover,nav a:hover,nav a[aria-current=page]{color:var(--green)
 nav a[aria-current=page]{font-weight:750}
 nav a[aria-current=page]::after{content:'';height:3px;border-radius:3px;background:var(--green);position:absolute;bottom:0;left:0;right:0}
 nav button{background:transparent;border:none;padding:0;line-height:inherit;font-size:inherit}
+[data-tone]{--signal:#84928b;--status-bg:#f2f4f0;--status-fg:#526158}
+[data-tone="ok"]{--signal:#289362;--status-bg:#eaf6ee;--status-fg:#206143}
+[data-tone="warn"]{--signal:#c88226;--status-bg:#fff4df;--status-fg:#81591d}
+[data-tone="error"]{--signal:#c35947;--status-bg:#ffefe9;--status-fg:#994934}
+.status-pill{min-height:32px;height:auto;gap:8px;border-radius:18px;background:var(--status-bg);color:var(--status-fg);padding:6px 12px;font-size:13px}
+.status-pill:enabled:hover{background:var(--status-bg);color:var(--status-fg);box-shadow:0 0 0 1px var(--signal)}
+.status-pill::before,#cliName::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--signal)}
+.cli-note{display:flex;align-items:center;gap:9px;background:#fffdf8;border:1px solid #ebe4d2;border-radius:12px;color:#655c46;font-size:14px;padding:13px 17px;margin:-4px 0 20px}
+.cli-note>svg{color:var(--signal)}
+.cli-note .plain{margin-left:auto;color:var(--green)}
+.cli-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 15px;border-radius:12px;background:var(--status-bg);color:var(--status-fg)}
+#cliName{display:inline-flex;align-items:center;gap:9px}
+#cliName::before{flex-shrink:0}
+#checkAgain{font-size:13px;min-height:35px;padding:6px 11px}
+.cli-details{display:grid;grid-template-columns:auto 1fr;gap:9px 18px;margin:17px 0 0;border-bottom:1px solid var(--line);padding-bottom:20px;font-size:14px}
+.cli-details dt{color:var(--muted)}
+.cli-details dd{margin:0;font-weight:600}
+#capData{max-height:36vh;overflow:auto;line-height:1.7;white-space:pre-wrap;word-break:break-all}
+.empty-ledger{display:grid;gap:4px;justify-items:center;font-size:14px}
+.empty-ledger b{color:var(--ink);font-size:16px}
+.empty-ledger>svg{color:var(--green);margin-bottom:6px}
+@media(prefers-reduced-motion:no-preference){
+ #sync:disabled svg,#checkAgain:disabled svg{animation:rotate 1.8s linear infinite}
+ @keyframes rotate{to{transform:rotate(360deg)}}
+}
 .utilities{margin-left:auto;gap:20px;min-width:0}
 #profile{min-width:0}
 #shutdown{border-radius:0;border-left:1px solid var(--line);padding:4px 0 4px 18px}
@@ -117,7 +142,7 @@ td{height:56px}
 .inventory th:first-child{width:32%}
 .inventory th:not(:first-child),.inventory td:not(:first-child){text-align:right;padding-right:5%}
 .inventory th:last-child,.inventory td:last-child{padding-right:6%;position:relative}
-.inventory td:last-child svg{color:#a6b0a8;position:absolute;top:calc(50% - 8px);right:23px}
+.inventory td:last-child>svg{color:#a6b0a8;position:absolute;top:calc(50% - 8px);right:23px}
 .inventory th[aria-sort=descending] button,.inventory th[aria-sort=ascending] button,.inventory th[aria-sort=descending] button svg,.inventory th[aria-sort=ascending] button svg,strong{color:var(--green)}
 .inventory strong{font-weight:750;font-size:16px}
 .item{font-size:15px;font-weight:600;gap:13px;text-align:left;justify-content:flex-start}
@@ -193,7 +218,13 @@ p code{display:inline-block;padding:1px 6px}
  .wrap{width:92%}.topbar{padding-top:12px}.brand{font-size:20px;gap:6px}nav{font-size:14px;height:49px}
  .profile{font-size:13px;gap:5px}.profile select{font-size:13px;max-width:34vw}.avatar{height:27px;width:27px}
  h1{font-size:24px}h2{font-size:18px}.titlebar{margin-bottom:16px}.subtitle{font-size:13px;flex-wrap:wrap}
- .titlebar .actions{width:100%}.titlebar .actions>*{flex:1;padding:8px 10px;font-size:13px}
+ .titlebar .actions{width:100%;gap:7px}.titlebar .actions>*{flex:1;padding:8px 10px;font-size:13px}
+ .cli-note{padding:12px;display:grid;grid-template-columns:auto 1fr;font-size:13px;gap:6px 9px;margin-bottom:15px}
+ .cli-note .plain{grid-column:2;margin:0;justify-content:flex-start}
+ .cli-summary{padding:10px;font-size:14px}
+ #cliName{gap:6px}.cli-details{gap:7px 12px;font-size:13px}
+ #capButtons .actions>button{flex:1;padding:7px 9px;font-size:13px}
+ .empty-ledger span{max-width:230px}
  .store{padding:10px 3px 12px;flex-direction:column-reverse;justify-content:flex-end;gap:0;white-space:normal;text-align:center;border-radius:13px}
  .art{position:static;transform:none;width:78%;max-width:123px}
  .store-meta{font-size:11px;line-height:1.24;white-space:pre-line;max-width:92px;align-self:center}
@@ -204,7 +235,7 @@ p code{display:inline-block;padding:1px 6px}
  .inventory th:first-child{width:32%}.inventory th:not(:first-child),.inventory td:not(:first-child),.inventory td:first-child,.inventory th:first-child{padding:7px 5px}
  .inventory th:first-child,.inventory td:first-child{padding-left:10px}.inventory th:last-child,.inventory td:last-child{padding-right:11px}
  .inventory th:nth-child(2){width:12%}.inventory th:nth-child(3),.inventory th:nth-child(4){width:20%}
- .inventory th button{font-size:11px;gap:0;white-space:normal}.inventory th:not(:first-child) button{margin:0}.inventory th button svg,.inventory td:last-child svg{display:none}
+ .inventory th button{font-size:11px;gap:0;white-space:normal}.inventory th:not(:first-child) button{margin:0}.inventory th button svg,.inventory td:last-child>svg{display:none}
  .inventory td{height:49px;white-space:normal;overflow-wrap:anywhere}.inventory strong{font-size:14px}
  .item{gap:5px;font-size:13px}.inventory .item{white-space:normal}table:not(.inventory) .item{white-space:nowrap}.tile{width:28px;height:28px;border-radius:7px}.tile svg{width:24px;height:24px}
  dialog header,dialog section{padding:16px}.tabs button{font-size:12px;padding:6px 3px}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -213,6 +244,12 @@ p code{display:inline-block;padding:1px 6px}
  .utilities{gap:12px}#shutdown{padding-left:10px}
  .fields label:last-child{grid-column:1/-1}
  .endpoint{flex-wrap:wrap}.endpoint input:not([type]){font-size:12px}.endpoint button{width:100%}
+}
+
+@media(max-width:460px){
+ .titlebar .actions{display:grid;grid-template-columns:1fr 1fr}
+ #sync{grid-row:1;grid-column:1/-1}
+ .status-pill{font-size:12px;padding:5px 10px;gap:6px}
 }
 
 @media(max-width:440px){

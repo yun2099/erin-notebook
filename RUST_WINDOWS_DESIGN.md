@@ -6,9 +6,9 @@
 
 기존 Python 앱과 DB는 보존한다. 1차 Rust 앱은 별도 DB를 사용한다. 공식 커넥터의 실제 응답과 도구명은 Windows에서 확인 후 매핑한다. 가공, 교환·상점, 통계는 다음 단계의 설계 범위다.
 
-## 1. MCP 조사 결과
+## 1. 공식 CLI 연결과 재고 조회 범위
 
-공식 커넥터의 실제 툴 이름·설명·입출력 스키마는 아직 확인 전이다. 연결된 Windows 환경에서 `tools/list`의 전체 페이지와 위치별 조회 결과를 확인한 뒤 직접 동기화 설정에 반영한다.
+앱은 공식 CLI의 `status`와 `capabilities`를 직접 호출한다. 실제 게임의 위치별 조회 이름과 결과 형식은 확인 후 반영한다.
 
 넥슨은 PC 접속 중 보유 재료 목록과 진행 중인 가공 상태 등을 확인할 수 있다고 안내한다. 공개 자료에서는 위치별 품목과 수량, 범용 클라이언트용 연결 매개변수까지 확인되지 않았다. [넥슨 AI 커넥터 공지](https://mabinogimobile.nexon.com/News/Notice/3541579) · [사용 가이드](https://mabinogimobile.nexon.com/Info/Guide/3545322)
 
@@ -25,28 +25,25 @@
 | 공식 확률, 시도 수와 획득 이벤트 | 미확인 | 출처·조건·시도 수 직접 등록, 확인된 재고 차이 활용 |
 | 이력·내보내기·부족량·시간·실측치 | 앱이 계산 | SQLite와 Rust에서 처리 |
 
-### Windows에서 필요한 확인 자료
-
-[Windows에서 공식 커넥터에 연결된 AI 도구에 붙여넣을 요청문](WINDOWS_MCP_CHECK.txt)
-
-1. 공식 커넥터에 연결된 도구에서 `tools/list`의 모든 페이지를 받는다. `nextCursor`가 끝날 때까지 수집하고 반복되면 중단한다. 각 도구의 `name`, `description`, `inputSchema`, 선택 항목인 `outputSchema`와 `annotations`를 보존한다. 출력 스키마가 없으면 관찰한 JSON 구조를 별도로 표시한다. [MCP 도구 명세](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
-2. 읽기 전용 재고 도구의 입력과 가방·개인·공용 응답 예시를 확인한다. 서버·캐릭터·위치·ID·수량·페이지·완료 필드의 원래 키와 자료형이 중요하다. 예시 행은 1~2개로 줄여도 되며 줄인 예시는 실제 재고로 동기화하지 않는다.
-3. 등록된 전송 방식과 인증 요구 여부를 확인한다. 공유할 정보에서 사용자 경로, 실명, 계정 식별값, 인증 토큰, 헤더, 세션 ID는 제외한다.
-
 ## 2. 연결 경로와 로컬 API
 
-[공식 Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk)의 [클라이언트 전송 방식](https://docs.rs/rmcp/latest/rmcp/transport/index.html)에는 자식 프로세스의 표준 입출력과 Streamable HTTP가 있다. 넥슨이 등록한 방식, 연결 허용 범위, 읽기 전용 툴과 결과를 검증한 후 해당 경로만 켠다. 임의의 포트 탐색이나 실행 명령 추정은 하지 않는다.
+[Windows 자동 연결 확인](WINDOWS_CLI_CHECK.txt) · [CLI 실행](windows-rust/src/cli/process.rs) · [상태와 명령 캐시](windows-rust/src/cli.rs) · [조회 형식 식별](windows-rust/src/cli/plan.rs)
+
+- 공식 CLI 프로세스를 셸 없이 실행한다. 각 비ASCII 인수는 UTF-8 바이트를 표준 Base64로 인코딩한 후 `base64:`를 붙인다. 콘솔 창을 띄우지 않는다.
+- 최대 12초, 최대 32 MiB의 UTF-8 JSON을 읽는다. stdout에 유효한 JSON이 없으면 `%LOCALAPPDATA%\MabinogiMobileCLI\last-response.json`에 한해 이전보다 새롭고 명령 실행 시간에 수정되었는지 확인한다. CLI 호출은 앱에서 직렬화한다.
+- 상태 0은 연결, 5는 미연결이다. 원인 필드가 명시적일 때에만 게임과 옵션 상태를 구분한다. 4는 명세 재조회 및 한 번의 재시도를 수행한다.
+- 현재 인식기는 `commands`에서 `readOnly`가 참이고 필수 인수가 없으며 `outputSchema`에 앱의 계정·서버·캐릭터·위치와 품목/수량 구조가 명시된 단일 명령만 지원한다. 모의 계약으로 검증한 범위이며 공식 명령어 명세를 가정하지 않는다. 버튼에서 받은 임의 문자열을 명령으로 실행하지 않는다.
+- 보조 입력과 CLI는 동일한 재고 검증 및 SQLite 트랜잭션을 사용한다. 기존 DB에는 [CLI 출처 마이그레이션](windows-rust/migrations/002_cli_source.sql)을 적용한다.
 
 ~~~mermaid
 flowchart LR
-    G[공식 AI 커넥터] -->|등록 정보와 조회 검증 후| M[rmcp]
-    G --> A[Windows AI 도구]
-    A -->|앱 규격 JSON| P[POST /api/sync]
-    F[CSV 또는 JSON 파일] --> V
-    M --> V[동일한 입력 검사와 정규화]
-    P --> V
+    G[공식 CLI] -->|status + capabilities| C[연결 상태와 명령 캐시]
+    C --> B[가방·보관함 조회]
+    B -->|확인된 읽기 전용 명령| R[재고 JSON]
+    R --> V[위치와 수량 검증]
+    F[파일 가져오기 또는 POST /api/sync] --> V
     V --> S[SQLite 스냅샷]
-    S --> B[브라우저와 CSV]
+    S --> U[재고 화면과 CSV]
 ~~~
 
 기존 [앱 입력 JSON Schema](examples/sync.schema.json)와 [가상 재고 예시](examples/sync.json)를 기준으로 `serde` 자료형을 설계한다. 아래는 앱이 받는 예시다.
@@ -70,12 +67,15 @@ flowchart LR
 
 | API | 용도 |
 |---|---|
+| `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 즉시 재확인 |
+| `GET /api/cli/capabilities` | 현재 연결된 공식 CLI의 명령 명세 |
+| `POST /api/sync/cli` · `POST /api/sync/direct` | 연결 재확인 후 재고 조회 및 저장. 본문은 빈 JSON 객체 |
 | `GET /api/session` | 캐릭터 목록, 최신 실행 번호, 직접 연결 사용 가능 여부 |
 | `POST /api/sync/preview` · `POST /api/sync/csv` | JSON 검사 또는 CSV·TSV 파싱, 저장 전 미리보기 |
 | `POST /api/sync` | AI 도구나 화면에서 전달한 JSON 저장. `character_id`, `run_id`, `status` 반환 |
 | `POST /api/mcp/tools` | 설정한 MCP에서 모든 페이지의 도구 목록 및 제공된 스키마 수집 |
 | `POST /api/shutdown` | JSON 객체 `{}`로 종료 요청, 진행 중인 요청 처리 후 서버 종료 |
-| `POST /api/sync/direct` | 검증된 읽기 전용 MCP 조회만 실행. 미설정 상태에서 비활성 |
+| `POST /api/mcp/sync` | 기존 MCP 설정 전용 호환 경로. 자동 연결에서는 사용하지 않음 |
 | `GET /api/inventory` · `GET /api/history` | 캐릭터 및 시점별 조회, 실행 이력 |
 | `GET /api/inventory.csv` | 선택한 캐릭터의 재고와 위치별 조회 시각·출처·상태 내보내기 |
 
@@ -154,7 +154,7 @@ windows-rust/
   src/
     main.rs · server.rs     시작, 포트, 브라우저, 실행 잠금, 종료
     lib.rs · http.rs         앱 서비스와 Axum 라우팅
-    connector.rs             rmcp 도구 목록과 읽기 전용 응답 처리
+    cli.rs · cli/             공식 CLI 자동 연결, 명령 캐시와 재고 검증\n    connector.rs             구버전 MCP 호환 API
     inventory.rs · inventory/  검증, 트랜잭션 및 시점별 재고 조회
     exchange.rs              CSV·TSV 입출력
   migrations/                실행 파일에 포함할 SQL

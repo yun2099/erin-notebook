@@ -6,28 +6,41 @@ $ProgressPreference = 'SilentlyContinue'
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '../..')).FullName
 $exe = Join-Path $repo 'target/x86_64-pc-windows-msvc/release/erin-notebook.exe'
 $sample = [System.IO.File]::ReadAllBytes((Join-Path $repo 'examples/sync.json'))
-$folder = Join-Path ([System.IO.Path]::GetTempPath()) ("에린 수첩 " + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ("에린 수첩 " + [guid]::NewGuid().ToString('N'))
+$folder = Join-Path $root '휴대용 앱'
+$cliBin = Join-Path $root '모의 도구'
+$localData = Join-Path $root 'Local'
 $portable = Join-Path $folder 'erin-notebook.exe'
 $endpoint = Join-Path $folder 'data/endpoint.txt'
 $csvFile = Join-Path $folder '재고.csv'
+$http = @{ NoProxy = $true; MaximumRedirection = 0; TimeoutSec = 10 }
 $app = $null
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 8000)
 
-# The test directory contains only the executable when the application starts.
-New-Item -ItemType Directory -Path $folder | Out-Null
-try {
-    Copy-Item -LiteralPath $exe -Destination $portable
-    try {
-        $listener.ExclusiveAddressUse = $true
-        $listener.Start()
-    } catch [System.Net.Sockets.SocketException] {
-        Write-Warning "Could not reserve port 8000. Continuing with the application's chosen port."
-        $listener.Stop()
-        $listener = $null
-    }
+# Refuse to run the smoke script on a computer with the game CLI installed.
+$cliName = 'MabinogiMobile_CLI.exe'
+$defaultCli = Join-Path 'C:\Nexon\MabinogiMobile' $cliName
+if (Get-Command -Name $cliName -CommandType Application -ErrorAction SilentlyContinue) {
+    throw 'The game CLI is on PATH. Run this test on an isolated Windows runner.'
+}
 
-    $app = Start-Process -FilePath $portable -ArgumentList '--portable', '--no-browser' -WorkingDirectory $folder -PassThru
-    $http = @{ NoProxy = $true; MaximumRedirection = 0; TimeoutSec = 10 }
+function Start-PortableServer {
+    if (Test-Path -LiteralPath $defaultCli) {
+        throw 'The game CLI is installed. Run this test on an isolated Windows runner.'
+    }
+    # Restrict discovery to the empty directory or the CI fixture. Never change
+    # the invoking shell's environment or inherit other CLI search directories.
+    $start = [System.Diagnostics.ProcessStartInfo]::new($portable)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $folder
+    $start.ArgumentList.Add('--portable')
+    $start.ArgumentList.Add('--no-browser')
+    $start.Environment['PATH'] = $cliBin
+    $start.Environment['LOCALAPPDATA'] = $localData
+    return [System.Diagnostics.Process]::Start($start)
+}
+
+function Wait-PortableServer($app) {
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     $baseUrl = ''
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -58,10 +71,38 @@ try {
         throw 'The portable database was not created next to the executable.'
     }
     Write-Host "Portable server ready at $baseUrl"
-    $second = Start-Process -FilePath $portable -ArgumentList '--portable', '--no-browser' -WorkingDirectory $folder -PassThru
+    return $baseUrl
+}
+
+function Stop-PortableServer($app, $baseUrl) {
+    $post = @{ Method = 'Post'; ContentType = 'application/json'; Headers = @{ Origin = $baseUrl } }
+    Invoke-RestMethod @http @post -Uri "$baseUrl/api/shutdown" -Body '{}' | Out-Null
+    if (!$app.WaitForExit(10000)) { throw 'Shutdown did not finish in 10 seconds.' }
+    if ($app.ExitCode -ne 0) { throw "Shutdown failed with exit code $($app.ExitCode)." }
+    if (Test-Path -LiteralPath $endpoint) { throw 'Shutdown did not remove the endpoint file.' }
+}
+
+# The test directory contains only the executable when the application starts.
+New-Item -ItemType Directory -Path $root | Out-Null
+try {
+    New-Item -ItemType Directory -Path $folder, $cliBin, $localData | Out-Null
+    Copy-Item -LiteralPath $exe -Destination $portable
+    try {
+        $listener.ExclusiveAddressUse = $true
+        $listener.Start()
+    } catch [System.Net.Sockets.SocketException] {
+        Write-Warning "Could not reserve port 8000. Continuing with the application's chosen port."
+        $listener.Stop()
+        $listener = $null
+    }
+
+    $app = Start-PortableServer
+    $baseUrl = Wait-PortableServer $app
+    $second = Start-PortableServer
     try {
         if (!$second.WaitForExit(10000)) {
             Stop-Process -InputObject $second -Force -ErrorAction SilentlyContinue
+            $null = $second.WaitForExit(5000)
             throw 'A second launch did not reuse the running server.'
         }
         if ($second.ExitCode -ne 0 -or [System.IO.File]::ReadAllText($endpoint).Trim() -ne $baseUrl) {
@@ -103,11 +144,76 @@ try {
     if ($retry.status -ne 'ok' -or $retry.character_id -ne $sync.character_id -or $retry.run_id -le $sync.run_id) {
         throw 'The optional PowerShell helper failed to import a second snapshot.'
     }
-    Invoke-RestMethod @http @post -Uri "$baseUrl/api/shutdown" -Body '{}' | Out-Null
-    if (!$app.WaitForExit(10000)) { throw 'Shutdown did not finish in 10 seconds.' }
-    if ($app.ExitCode -ne 0) { throw "Shutdown failed with exit code $($app.ExitCode)." }
-    if (Test-Path -LiteralPath $endpoint) { throw 'Shutdown did not remove the endpoint file.' }
+    Stop-PortableServer $app $baseUrl
+    $app.Dispose()
+    $app = $null
     Write-Host 'Portable application smoke test passed.'
+
+    # Start again with a CI-only fixture in a separate, non-artifact folder.
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $fixture = Join-Path $cliBin $cliName
+        $logFile = Join-Path $cliBin 'calls.log'
+        $source = Join-Path $PSScriptRoot 'fixture-cli.rs'
+        rustc --crate-name fixture_cli --edition=2021 --target x86_64-pc-windows-msvc -C target-feature=+crt-static -o $fixture $source
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fixture -PathType Leaf)) {
+            throw 'Failed to build the CLI fixture.'
+        }
+
+        $app = Start-PortableServer
+        $baseUrl = Wait-PortableServer $app
+        $post.Headers.Origin = $baseUrl
+        $ready = $false
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ($app.HasExited) { throw 'The server exited during automatic CLI detection.' }
+            # Confirm the application discovered the fixture on its own before
+            # making any CLI API requests.
+            if ((Test-Path -LiteralPath $logFile) -and
+                (Get-Content -LiteralPath $logFile) -ccontains 'capabilities') {
+                $state = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/status"
+                if ($state.state -ceq 'connected' -and $state.capabilities_ready -eq $true) {
+                    $ready = $true
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        if (!$ready -or $state.inventory_ready -ne $false) {
+            throw 'Expected automatic CLI connection with capabilities and no inventory schema.'
+        }
+
+        $expected = '{"commands":[{"name":"status"},{"name":"capabilities"}]}'
+        $caps = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/capabilities"
+        if ((ConvertTo-Json -InputObject $caps -Compress -Depth 6) -cne $expected) {
+            throw 'The CLI capabilities API did not return the original JSON.'
+        }
+        $before = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -ceq 'status' }).Count
+        $checked = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/check" -Body '{}'
+        $after = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -ceq 'status' }).Count
+        if ($before -lt 1 -or $after -le $before -or $checked.state -cne 'connected' -or
+            !$checked.capabilities_ready -or $checked.inventory_ready) {
+            throw 'Unexpected status after a forced CLI check.'
+        }
+        $cached = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/capabilities"
+        if ((ConvertTo-Json -InputObject $cached -Compress -Depth 6) -cne $expected) {
+            throw 'The cached capabilities changed during a status refresh.'
+        }
+
+        $blocked = Invoke-WebRequest @http @post -Uri "$baseUrl/api/sync/cli" -Body '{}' -SkipHttpErrorCheck
+        if ($blocked.StatusCode -ne 422) { throw 'Inventory sync without a CLI schema must return HTTP 422.' }
+        $session = Invoke-RestMethod @http -Uri "$baseUrl/api/session"
+        if ($session.characters.Count -ne 1 -or $session.latest.id -ne $retry.run_id -or
+            $session.latest.character_id -ne $retry.character_id) {
+            throw 'An unsupported CLI sync changed the latest inventory snapshot.'
+        }
+        $calls = @(Get-Content -LiteralPath $logFile)
+        if (@($calls | Where-Object { $_ -ceq 'capabilities' }).Count -ne 1 -or
+            $calls -ccontains 'unexpected') {
+            throw 'Expected refreshed status, one cached capabilities call and no other CLI commands.'
+        }
+        Stop-PortableServer $app $baseUrl
+        Write-Host 'Automatic CLI discovery and inventory guard smoke test passed.'
+    }
 } finally {
     if ($null -ne $listener) { $listener.Stop() }
     if ($null -ne $app) {
@@ -117,5 +223,5 @@ try {
         }
         $app.Dispose()
     }
-    Remove-Item -LiteralPath $folder -Recurse -Force
+    Remove-Item -LiteralPath $root -Recurse -Force
 }

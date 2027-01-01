@@ -15,7 +15,10 @@
     <a class="brand" href="#stock"><img src="/static/logo.svg" width="40" height="40" alt="">에린 수첩</a>
     <nav aria-label="메인 메뉴">
       <a href="#stock" aria-current="page">재고 관리</a>
-      <button type="button" id="connection" aria-haspopup="dialog">MCP 연결 <span class="session-port" id="port"></span></button>
+      <button type="button" id="connection" class="status-pill" data-tone="neutral" aria-haspopup="dialog" title="공식 CLI 연결 상태 확인">
+        <span id="connectionLabel" aria-live="polite">연결 확인 중</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
     </nav>
     <div class="utilities">
       <div id="profile"></div>
@@ -26,7 +29,7 @@
   </div>
 </header>
 <main class="wrap" id="app" aria-live="polite"><p>로컬 재고를 확인하고 있습니다.</p></main>
-<footer class="wrap"><span>에린 수첩</span>개인용 재고 관리 도구 <span class="local">SQLite · 이 기기에 저장</span></footer>
+<footer class="wrap"><span>에린 수첩</span>개인용 재고 관리 도구 <span class="session-port" id="port"></span><span class="local">SQLite · 이 기기에 저장</span></footer>
 <dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
 <div id="toast" role="status" hidden></div>
 </body>
