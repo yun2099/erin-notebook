@@ -299,3 +299,101 @@ fn upgrades_v1_without_losing_snapshot_links_or_request_ids() {
         .exists([])
         .unwrap());
 }
+
+fn cli_at(second: u8, qty: i64) -> Value {
+    let mut p = bag(qty);
+    p["source"] = json!("cli");
+    p["captured_at"] = json!(format!("2027-01-01T09:00:{second:02}+09:00"));
+    p
+}
+
+#[test]
+fn gold_migration_preserves_pre_gold_cli_runs_and_retries() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(CLI_SCHEMA).unwrap();
+    let mut old = cli_at(1, 4);
+    old["request_id"] = json!("pre-gold");
+    let before = sync(&mut db, &old).unwrap();
+    initialize(&db).unwrap();
+    let stock = current(&db);
+    assert_eq!(stock.get("gold"), Some(&Value::Null));
+    assert_eq!(stock.get("gold_at"), Some(&Value::Null));
+    assert_eq!(stock["rows"][0]["bag"], 4);
+    assert_eq!(sync(&mut db, &old).unwrap(), before);
+
+    sync_with_gold(&mut db, &cli_at(2, 5), Some(1000)).unwrap();
+    initialize(&db).unwrap();
+    assert_eq!(current(&db)["gold"], 1000);
+    assert!(inventory(&db, 1, Some(1)).unwrap()["gold"].is_null());
+    assert!(!db
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap());
+}
+
+#[test]
+fn gold_is_atomic_and_part_of_the_request_identity() {
+    let mut db = db();
+    let mut p = cli_at(1, 3);
+    p["request_id"] = json!("gold-1");
+    let result = sync_with_gold(&mut db, &p, Some(22)).unwrap();
+    assert_eq!(sync_with_gold(&mut db, &p, Some(22)).unwrap(), result);
+    assert!(sync_with_gold(&mut db, &p, Some(23))
+        .unwrap_err()
+        .contains("request_id"));
+    assert!(sync(&mut db, &p).is_err());
+    assert!(sync_with_gold(&mut db, &cli_at(2, 6), Some(-1)).is_err());
+
+    // Duplicate stacks overflow after the sync run and gold have been inserted.
+    let mut invalid = cli_at(3, MAX_QTY);
+    invalid["locations"]["bag"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"철광석","qty":1}));
+    assert!(sync_with_gold(&mut db, &invalid, Some(555)).is_err());
+    assert_eq!(history(&db, 1).unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM gold_snapshots", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(current(&db)["gold"], 22);
+    assert_eq!(current(&db)["rows"][0]["bag"], 3);
+}
+
+#[test]
+fn gold_is_never_shared_and_uses_historical_observation_times() {
+    let mut db = db();
+    let mut a = cli_at(3, 8);
+    a["locations"]["shared"] = json!({"complete":true,"items":[{"name":"철광석","qty":10}]});
+    sync_with_gold(&mut db, &a, Some(123)).unwrap();
+    let mut b = cli_at(4, 1);
+    b["character"] = json!("다른 캐릭터");
+    sync(&mut db, &b).unwrap();
+    let other = inventory(&db, 2, None).unwrap();
+    assert_eq!(other["rows"][0]["shared"], 10);
+    assert!(other["gold"].is_null());
+    sync_with_gold(&mut db, &b, Some(999)).unwrap();
+    assert_eq!(inventory(&db, 2, None).unwrap()["gold"], 999);
+
+    let mut manual = cli_at(5, 7);
+    manual["source"] = json!("manual");
+    sync(&mut db, &manual).unwrap();
+    let mut failure = cli_at(6, 5);
+    failure["locations"]["bag"]["complete"] = json!(false);
+    sync_with_gold(&mut db, &failure, Some(66)).unwrap();
+    sync_with_gold(&mut db, &cli_at(2, 4), Some(55)).unwrap();
+    let state = current(&db);
+    assert_eq!(state["gold"], 123);
+    assert_eq!(state["gold_at"], "2027-01-01T00:00:03.000000+00:00");
+    assert_eq!(state["rows"][0]["bag"], 7);
+
+    sync_with_gold(&mut db, &cli_at(7, 3), Some(0)).unwrap();
+    assert_eq!(current(&db)["gold"], 0);
+    assert_eq!(current(&db)["gold_at"], "2027-01-01T00:00:07.000000+00:00");
+    assert_eq!(inventory(&db, 1, Some(4)).unwrap()["gold"], 123);
+    assert_eq!(inventory(&db, 1, Some(6)).unwrap()["gold"], 55);
+}

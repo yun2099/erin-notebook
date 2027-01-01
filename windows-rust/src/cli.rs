@@ -8,6 +8,7 @@ mod plan;
 mod process;
 #[cfg(test)]
 mod tests;
+mod windows;
 
 pub(crate) use catalog::Selection as BundleSelection;
 use chrono::{SecondsFormat, Utc};
@@ -20,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{watch, Mutex};
+pub(crate) use windows::Profile;
 
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -32,7 +34,9 @@ struct Snapshot {
     checked_at: Option<String>,
     exe: Option<PathBuf>,
     capabilities: Option<Arc<Value>>,
-    plan: Option<Plan>,
+    plan: Option<Arc<Plan>>,
+    profile_required: bool,
+    master_ready: bool,
 }
 
 impl Snapshot {
@@ -44,12 +48,24 @@ impl Snapshot {
             exe: None,
             capabilities: None,
             plan: None,
+            profile_required: false,
+            master_ready: false,
         }
     }
 
     fn connected(exe: &Path, catalog: Arc<Value>) -> Self {
-        let plan = Plan::select(&catalog);
-        let message = if plan.is_some() {
+        let reads = catalog::Catalog::parse(&catalog);
+        let profile_required = reads.supports("get_items");
+        let master_ready =
+            reads.supports("get_craftable_items") || reads.supports("get_alterable_items");
+        let plan = if profile_required {
+            None
+        } else {
+            Plan::select(&catalog).map(Arc::new)
+        };
+        let message = if profile_required {
+            "가방·개인보관함·공용보관함을 조회할 수 있습니다. 게임 캐릭터와 저장 대상을 일치시켜 주세요."
+        } else if plan.is_some() {
             "공식 CLI에 연결되었습니다. 가방·보관함 조회를 시작할 수 있습니다."
         } else {
             "명령 목록을 불러왔습니다. 재고 조회 명령과 응답 형식을 확인해야 합니다. 기존 재고는 유지됩니다."
@@ -58,6 +74,8 @@ impl Snapshot {
             exe: Some(exe.to_owned()),
             capabilities: Some(catalog),
             plan,
+            profile_required,
+            master_ready,
             ..Self::new("connected", message)
         }
     }
@@ -156,7 +174,8 @@ impl Engine {
     pub fn status(&self) -> Value {
         let s = self.snapshot.borrow();
         json!({"state":s.state,"message":s.message,"checked_at":s.checked_at,
-            "capabilities_ready":s.capabilities.is_some(),"inventory_ready":s.plan.is_some(),
+            "capabilities_ready":s.capabilities.is_some(),"inventory_ready":s.plan.is_some() || s.profile_required,
+            "profile_required":s.profile_required,"master_ready":s.master_ready,
             "busy":self.syncing.try_lock().is_err()})
     }
 
@@ -278,6 +297,16 @@ impl Engine {
                 .map_err(|e| Snapshot::new("connected", e))?;
             match reply.code {
                 0 => {
+                    if reply
+                        .json
+                        .as_ref()
+                        .is_some_and(|v| v["loading"] == true || v["Loading"] == true)
+                    {
+                        return Err(Snapshot::new(
+                            "connected",
+                            "게임 명령 목록을 준비 중입니다. 캐릭터로 접속한 뒤 다시 확인하세요.",
+                        ));
+                    }
                     let data = reply.json.filter(|v| {
                         v.is_array()
                             || (v.is_object()
@@ -309,6 +338,9 @@ impl Engine {
         let _guard = self.serial.lock().await;
         let mut state = self.refresh().await;
         for retry in [false, true] {
+            if state.profile_required {
+                return Err("재고를 저장할 계정 별칭, 서버와 캐릭터를 지정하세요.".into());
+            }
             let (Some(exe), Some(plan)) = (&state.exe, &state.plan) else {
                 return Err(state.message);
             };

@@ -23,34 +23,72 @@ const INVENTORY: &str = r#"{"character":"가상 캐릭터","items":[
 
 const SHOP: &str = r#"{"shop":"가상 잡화점","offers":[{"name":"도토리","gold":70}]}"#;
 
+// The Windows catalogue uses capitalized keys and examples encoded as strings.
+// BodyExample is documentation only. No command accepts any trailing argument.
+const WINDOWS_CAPABILITIES: &str = r#"{"commands":[
+    {"Command":"status","Description":"Fixture status","OutputExample":"{}","BodyExample":"{}"},
+    {"Command":"capabilities","Description":"Fixture catalogue","OutputExample":"{\"commands\":[]}","BodyExample":"{}"},
+    {"Command":"get_items","Description":"List owned items in fixture storage",
+     "OutputExample":"[{\"DisplayName\":\"예시\",\"Count\":1,\"Location\":\"inventory\"},{\"Location\":\"account_storage\"},{\"Location\":\"character_storage\"}]",
+     "BodyExample":"{\"Location\":\"inventory\"}"},
+    {"Command":"get_currencies","Description":"Query my main currency balances in a fixture",
+     "OutputExample":"[{\"DisplayName\":\"골드\",\"Amount\":1}]","BodyExample":"{}"},
+    {"Command":"get_alterable_items","Description":"List altering recipes in a fixture",
+     "OutputExample":"{\"items\":[{\"DisplayName\":\"예시\",\"ProducedPerWork\":1,\"MissingIngredients\":[]}]}","BodyExample":"{}"},
+    {"Command":"get_craftable_items","Description":"List crafting recipes in a fixture",
+     "OutputExample":"{\"items\":[{\"DisplayName\":\"예시\",\"ProducedPerCraft\":1,\"Ingredients\":[]}]}","BodyExample":"{}"},
+    {"Command":"execute_crafting","Description":"Unsupported action","OutputExample":"{}","BodyExample":"{\"amount\":1}"},
+    {"Command":"get_unknown_items","Description":"List owned items in fixture storage",
+     "OutputExample":"[{\"DisplayName\":\"예시\",\"Count\":1,\"Location\":\"inventory\"},{\"Location\":\"account_storage\"},{\"Location\":\"character_storage\"}]","BodyExample":"{}"}
+]}"#;
+
+const ITEMS: &str = r#"[
+    {"DisplayName":"가상 원목","Location":"inventory","Count":11},
+    {"DisplayName":"가상 원목","Location":"account_storage","Count":17},
+    {"DisplayName":"가상 원목","Location":"inventory","Count":5},
+    {"DisplayName":"가상 원목","Location":"character_storage","Count":23}
+]"#;
+const CURRENCIES: &str =
+    r#"[{"DisplayName":"가상 토큰","Amount":12},{"DisplayName":"골드","Amount":76543}]"#;
+const ALTER: &str = r#"{"items":[{"DisplayName":"가상 목재","Alterable":true,"ProducedPerWork":2,"MissingIngredients":[]}]}"#;
+const CRAFT: &str = r#"{"craftingUnlocked":true,"items":[{
+    "DisplayName":"가상 탁자","Craftable":true,"ProducedPerCraft":1,"SuccessRate":90,
+    "Ingredients":[{"DisplayName":"가상 목재","Required":2,"Owned":3}]
+}]}"#;
+
 fn main() -> io::Result<ExitCode> {
+    let windows = match env::var("ERIN_CI_FIXTURE").as_deref() {
+        Ok("legacy") => false,
+        Ok("windows") => true,
+        _ => return Ok(ExitCode::FAILURE),
+    };
+    let log_name = if windows {
+        "windows-calls.log"
+    } else {
+        "calls.log"
+    };
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(env::current_exe()?.with_file_name("calls.log"))?;
+        .open(env::current_exe()?.with_file_name(log_name))?;
     let mut args = env::args().skip(1);
-    let reply = match (args.next().as_deref(), args.next()) {
-        (Some("status"), None) => {
-            log.write_all(b"status\n")?;
-            r#"{"connected":true,"status":"connected","state":"connected"}"#
-        }
-        (Some("capabilities"), None) => {
-            log.write_all(b"capabilities\n")?;
-            CAPABILITIES
-        }
-        (Some("get_inventory"), None) => {
-            log.write_all(b"get_inventory\n")?;
-            INVENTORY
-        }
-        (Some("get_shop"), None) => {
-            log.write_all(b"get_shop\n")?;
-            SHOP
-        }
+    let name = args.next().unwrap_or_default();
+    let reply = match (windows, name.as_str(), args.next()) {
+        (_, "status", None) => r#"{"connected":true,"status":"connected","state":"connected"}"#,
+        (false, "capabilities", None) => CAPABILITIES,
+        (false, "get_inventory", None) => INVENTORY,
+        (false, "get_shop", None) => SHOP,
+        (true, "capabilities", None) => WINDOWS_CAPABILITIES,
+        (true, "get_items", None) => ITEMS,
+        (true, "get_currencies", None) => CURRENCIES,
+        (true, "get_alterable_items", None) => ALTER,
+        (true, "get_craftable_items", None) => CRAFT,
         _ => {
             log.write_all(b"unexpected\n")?;
             return Ok(ExitCode::FAILURE);
         }
     };
+    writeln!(log, "{name}")?;
     println!("{reply}");
     Ok(ExitCode::SUCCESS)
 }

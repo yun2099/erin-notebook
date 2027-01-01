@@ -24,6 +24,31 @@ impl Engine {
         // capabilities in this same critical section before running the reads.
         self.cached_catalog()?.select(selection)?;
         let state = self.refresh_with(true).await;
+        self.run_selected(state, selection).await
+    }
+
+    // Both paths use the same serialized, revision-checked execution loop.
+    // Inventory and master sync reuse the catalog until CLI exit code 4.
+    pub(super) async fn windows_reads(&self, names: &[&str]) -> Result<Value, String> {
+        let _guard = self.serial.lock().await;
+        let state = self.refresh().await;
+        let raw = state
+            .capabilities
+            .as_ref()
+            .ok_or_else(|| state.message.clone())?;
+        let catalog = Catalog::parse(raw);
+        if names.contains(&"get_items") && !catalog.supports("get_items") {
+            return Err("공식 CLI에서 전체 재고 조회 명령을 확인할 수 없습니다.".into());
+        }
+        let selection = catalog.windows_selection(names);
+        if selection.ids.is_empty() {
+            return Err("지원되는 마스터 데이터 조회 명령이 없습니다.".into());
+        }
+        let mut file = self.run_selected(state, &selection).await?;
+        Ok(file["results"].take())
+    }
+
+    async fn run_selected(&self, state: Snapshot, selection: &Selection) -> Result<Value, String> {
         let (Some(exe), Some(raw)) = (state.exe, state.capabilities) else {
             return Err(state.message);
         };
@@ -79,12 +104,10 @@ impl Engine {
                 }
                 let mut item = json!({"name":name,"exit_code":reply.code,"retried":retried});
                 let ok = reply.code == 0
-                    && reply.json.as_ref().is_some_and(|v| {
-                        !v.is_null()
-                            && v["success"] != false
-                            && v["ok"] != false
-                            && v["isError"] != true
-                    });
+                    && reply
+                        .json
+                        .as_ref()
+                        .is_some_and(|v| !v.is_null() && !super::windows::failed(v));
                 item["ok"] = ok.into();
                 if !ok {
                     item["error"] = Value::String(if let Some(reason) = stopped {

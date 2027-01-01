@@ -24,7 +24,7 @@ if (Get-Command -Name $cliName -CommandType Application -ErrorAction SilentlyCon
     throw 'The game CLI is on PATH. Run this test on an isolated Windows runner.'
 }
 
-function Start-PortableServer {
+function Start-PortableServer([ValidateSet('legacy', 'windows')][string]$FixtureMode = 'legacy') {
     if (Test-Path -LiteralPath $defaultCli) {
         throw 'The game CLI is installed. Run this test on an isolated Windows runner.'
     }
@@ -37,6 +37,7 @@ function Start-PortableServer {
     $start.ArgumentList.Add('--no-browser')
     $start.Environment['PATH'] = $cliBin
     $start.Environment['LOCALAPPDATA'] = $localData
+    $start.Environment['ERIN_CI_FIXTURE'] = $FixtureMode
     return [System.Diagnostics.Process]::Start($start)
 }
 
@@ -82,6 +83,23 @@ function Stop-PortableServer($app, $baseUrl) {
     if (Test-Path -LiteralPath $endpoint) { throw 'Shutdown did not remove the endpoint file.' }
 }
 
+function Wait-Fixture($app, $baseUrl, $logFile) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($app.HasExited) { throw 'The server exited during automatic CLI detection.' }
+        # Confirm discovery before making any CLI API requests.
+        if ((Test-Path -LiteralPath $logFile) -and
+            (Get-Content -LiteralPath $logFile) -ccontains 'capabilities') {
+            $state = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/status"
+            if ($state.state -ceq 'connected' -and $state.capabilities_ready -eq $true) {
+                return $state
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'Timed out waiting for automatic CLI detection.'
+}
+
 function Assert-FixtureCapabilities($Manifest) {
     # Compare fields by name, independent of JSON key and command ordering.
     $expected = @('status', 'capabilities', 'get_inventory', 'get_shop', 'start_crafting', 'get_recipe')
@@ -103,20 +121,26 @@ function Assert-FixtureCapabilities($Manifest) {
     }
 }
 
-function Test-CliBundle($baseUrl, $post, $logFile) {
-    $overview = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/overview"
+function Get-FixtureIds($overview, [string[]]$expected) {
     $commands = @($overview.groups | ForEach-Object { $_.commands })
-    $ids = @(foreach ($name in 'get_inventory', 'get_shop') {
+    $ids = @(foreach ($name in $expected) {
         $matchesByName = @($commands | Where-Object { $_.name -ceq $name })
         if ($matchesByName.Count -ne 1 -or !$matchesByName[0].id) {
             throw "Missing or ambiguous command ID for $name."
         }
         $matchesByName[0].id
     })
-    if (!$overview.revision -or $commands.Count -ne 2 -or $ids[0] -ceq $ids[1] -or
+    if (!$overview.revision -or $commands.Count -ne $expected.Count -or
+        @($ids | Sort-Object -Unique).Count -ne $expected.Count -or
         $overview.skipped_count -lt 2 -or @($overview.groups | Where-Object { !$_.label }).Count) {
         throw 'The CLI overview must identify eligible reads and report excluded commands.'
     }
+    return $ids
+}
+
+function Test-CliBundle($baseUrl, $post, $logFile) {
+    $overview = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/overview"
+    $ids = @(Get-FixtureIds $overview @('get_inventory', 'get_shop'))
 
     # Save the download under the isolated test root, outside the artifact directory.
     $before = @(Get-Content -LiteralPath $logFile)
@@ -163,6 +187,69 @@ function Test-CliBundle($baseUrl, $post, $logFile) {
     if ($calls.Count -ne 2 -or $calls -cnotcontains 'get_inventory' -or $calls -cnotcontains 'get_shop') {
         throw 'A CLI read was repeated or an unauthorized command was attempted.'
     }
+}
+
+function Assert-WindowsReads($logFile, [string[]]$expected) {
+    # Ignore periodic status checks, but reject any extra, missing, or repeated reads.
+    $actual = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -cnotin 'status', 'capabilities' })
+    if ((($actual | Sort-Object) -join ',') -cne (($expected | Sort-Object) -join ',')) {
+        throw "Unexpected Windows fixture calls: $($actual -join ', ')."
+    }
+}
+
+function Test-WindowsFixture($baseUrl, $post, $logFile) {
+    $names = @('get_items', 'get_currencies', 'get_alterable_items', 'get_craftable_items')
+    $overview = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/overview"
+    $ids = @(Get-FixtureIds $overview $names)
+    $startup = @(Get-Content -LiteralPath $logFile)
+    if ($startup.Count -lt 2 -or $startup[0] -cne 'status' -or $startup[1] -cne 'capabilities') {
+        throw 'Expected automatic status and capabilities checks.'
+    }
+    $bad = @{ revision = $overview.revision; ids = @($ids[0], 'execute_crafting') } | ConvertTo-Json -Compress
+    $denied = Invoke-WebRequest @http @post -Uri "$baseUrl/api/cli/bundle" -Body $bad -SkipHttpErrorCheck
+    if ($denied.StatusCode -ne 422) { throw 'An action was accepted in a bundle selection.' }
+    Assert-WindowsReads $logFile @()
+
+    $selection = @{ revision = $overview.revision; ids = $ids } | ConvertTo-Json -Compress
+    $bundle = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/bundle" -Body $selection
+    if ($bundle.capabilities.commands.Count -ne 8 -or $bundle.results.Count -ne $names.Count) {
+        throw 'The Windows bundle must preserve the manifest and include only the four selected reads.'
+    }
+    foreach ($name in $names) {
+        $read = @($bundle.results | Where-Object { $_.name -ceq $name -and $_.ok -eq $true })
+        if ($read.Count -ne 1) { throw "Missing or repeated Windows bundle response for $name." }
+        if ($name -ceq 'get_items' -and $read[0].response.Count -ne 4) {
+            throw 'The raw inventory must include all four stacks.'
+        }
+    }
+    foreach ($excluded in 'execute_crafting', 'get_unknown_items') {
+        $reasons = @($bundle.skipped | Where-Object { $_.name -ceq $excluded -and $_.reason })
+        if (!$reasons.Count) { throw "No reason for skipping $excluded." }
+    }
+    Assert-WindowsReads $logFile $names
+
+    $identity = @{ account = '가상 계정'; server = '가상 서버'; character = '가상 모험가' } | ConvertTo-Json -Compress
+    $sync = Invoke-RestMethod @http @post -Uri "$baseUrl/api/sync/cli" -Body $identity
+    if ($sync.status -cne 'ok' -or $sync.character_id -lt 1) { throw 'Windows inventory sync failed.' }
+    $stock = Invoke-RestMethod @http -Uri "$baseUrl/api/inventory?character_id=$($sync.character_id)"
+    if ($stock.rows.Count -ne 1 -or $stock.rows[0].name -cne '가상 원목' -or
+        $stock.rows[0].bag -ne 16 -or $stock.rows[0].shared -ne 17 -or
+        $stock.rows[0].personal -ne 23 -or $stock.rows[0].total -ne 56 -or
+        $stock.gold -ne 76543 -or !$stock.gold_at) {
+        throw 'The stored inventory, merged stacks, or gold balance differs from the Windows fixture.'
+    }
+    Assert-WindowsReads $logFile ($names + @('get_items', 'get_currencies'))
+
+    $saved = Invoke-RestMethod @http @post -Uri "$baseUrl/api/master/sync" -Body '{}'
+    $master = Invoke-RestMethod @http -Uri "$baseUrl/api/master"
+    if ($saved.craft.count -ne 1 -or $saved.alter.count -ne 1 -or
+        $master.craft.count -ne 1 -or $master.alter.count -ne 1 -or
+        $master.craft.items[0].DisplayName -cne '가상 탁자' -or
+        $master.craft.items[0].Ingredients[0].Required -ne 2 -or
+        $master.alter.items[0].DisplayName -cne '가상 목재' -or $master.alter.items[0].ProducedPerWork -ne 2) {
+        throw 'The crafting or processing list does not match the Windows fixture.'
+    }
+    Assert-WindowsReads $logFile ($names + $names)
 }
 
 # The test directory contains only the executable when the application starts.
@@ -245,23 +332,8 @@ try {
         $app = Start-PortableServer
         $baseUrl = Wait-PortableServer $app
         $post.Headers.Origin = $baseUrl
-        $ready = $false
-        $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        while ([DateTime]::UtcNow -lt $deadline) {
-            if ($app.HasExited) { throw 'The server exited during automatic CLI detection.' }
-            # Confirm the application discovered the fixture on its own before
-            # making any CLI API requests.
-            if ((Test-Path -LiteralPath $logFile) -and
-                (Get-Content -LiteralPath $logFile) -ccontains 'capabilities') {
-                $state = Invoke-RestMethod @http -Uri "$baseUrl/api/cli/status"
-                if ($state.state -ceq 'connected' -and $state.capabilities_ready -eq $true) {
-                    $ready = $true
-                    break
-                }
-            }
-            Start-Sleep -Milliseconds 200
-        }
-        if (!$ready -or $state.inventory_ready -ne $false) {
+        $state = Wait-Fixture $app $baseUrl $logFile
+        if ($state.inventory_ready -ne $false) {
             throw 'Expected automatic CLI connection with capabilities and no inventory schema.'
         }
 
@@ -302,7 +374,22 @@ try {
             throw 'The read-only bundle changed stored inventory.'
         }
         Stop-PortableServer $app $baseUrl
+        $app.Dispose()
+        $app = $null
         Write-Host 'Automatic CLI discovery, read-only bundle and inventory guard smoke tests passed.'
+
+        # A new process avoids reusing the earlier manifest cache.
+        $app = Start-PortableServer -FixtureMode 'windows'
+        $baseUrl = Wait-PortableServer $app
+        $post.Headers.Origin = $baseUrl
+        $logFile = Join-Path $cliBin 'windows-calls.log'
+        $state = Wait-Fixture $app $baseUrl $logFile
+        if (!$state.inventory_ready -or !$state.profile_required -or !$state.master_ready) {
+            throw 'The Windows inventory and master data schemas were not recognized.'
+        }
+        Test-WindowsFixture $baseUrl $post $logFile
+        Stop-PortableServer $app $baseUrl
+        Write-Host 'Windows CLI bundle, inventory, gold and master data smoke tests passed.'
     }
 } finally {
     if ($null -ne $listener) { $listener.Stop() }

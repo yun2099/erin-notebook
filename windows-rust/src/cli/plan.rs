@@ -1,4 +1,4 @@
-//! The game-specific command names have not been confirmed. A command can
+//! Compatibility path for self-describing snapshot providers. A command can
 //! opt in unambiguously by declaring our complete snapshot schema, no required
 //! arguments and explicit read-only semantics. Never match translated labels,
 //! guessed command names, descriptions or keywords.

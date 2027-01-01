@@ -17,6 +17,7 @@ pub use read::{characters, history, inventory};
 
 const SCHEMA: &str = include_str!("../migrations/001_inventory.sql");
 const CLI_SCHEMA: &str = include_str!("../migrations/002_cli_source.sql");
+const GOLD_SCHEMA: &str = include_str!("../migrations/003_gold.sql");
 
 fn db_error(error: rusqlite::Error) -> String {
     use rusqlite::ErrorCode;
@@ -45,6 +46,7 @@ pub fn initialize(db: &Connection) -> Result<(), String> {
                 return Err(rusqlite::Error::InvalidQuery);
             }
         }
+        tx.execute_batch(GOLD_SCHEMA)?;
         tx.commit()
     })();
     db.pragma_update(None, "foreign_keys", true)
@@ -163,7 +165,22 @@ fn utc(when: DateTime<Utc>) -> String {
 }
 
 pub fn sync(db: &mut Connection, payload: &Value) -> Result<Value, String> {
+    sync_with_gold(db, payload, None)
+}
+
+/// Gold comes from the CLI adapter, not the public JSON/CSV transfer format.
+/// Missing observations leave the most recent balance and its timestamp intact.
+pub fn sync_with_gold(
+    db: &mut Connection,
+    payload: &Value,
+    gold: Option<i64>,
+) -> Result<Value, String> {
     let data = Payload::parse(payload)?;
+    if gold.is_some_and(|amount| amount < 0) {
+        return Err("골드는 0 이상의 정수여야 합니다.".into());
+    }
+    let count = data.locations.values().filter(|l| l.complete).count();
+    let gold = gold.filter(|_| count > 0);
     let digest = data.digest()?;
     let started = utc(Utc::now());
     let captured = match &data.captured_at {
@@ -187,7 +204,16 @@ pub fn sync(db: &mut Connection, payload: &Value) -> Result<Value, String> {
             .optional()
             .map_err(db_error)?;
         if let Some((run, cid, status, previous)) = existing {
-            if previous != digest {
+            // Keep the original request hash compatible with pre-gold databases.
+            let previous_gold: Option<i64> = tx
+                .query_row(
+                    "SELECT amount FROM gold_snapshots WHERE run_id=?",
+                    [run],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
+            if previous != digest || previous_gold != gold {
                 return Err(
                     "이미 사용한 request_id입니다. 변경된 자료에는 새 ID를 지정하세요.".into(),
                 );
@@ -199,7 +225,6 @@ pub fn sync(db: &mut Connection, payload: &Value) -> Result<Value, String> {
 
     let cid = ensure_character(&tx, &data).map_err(db_error)?;
     let places = locations(&tx, cid)?;
-    let count = data.locations.values().filter(|l| l.complete).count();
     let status = if count == 0 {
         "failed"
     } else if count == data.locations.len() {
@@ -213,6 +238,13 @@ pub fn sync(db: &mut Connection, payload: &Value) -> Result<Value, String> {
         params![cid, data.request_id, digest, data.source, captured, started, status],
     ).map_err(db_error)?;
     let run_id = tx.last_insert_rowid();
+    if let Some(amount) = gold {
+        tx.execute(
+            "INSERT INTO gold_snapshots(run_id,amount) VALUES (?,?)",
+            params![run_id, amount],
+        )
+        .map_err(db_error)?;
+    }
     for (kind, entry) in &data.locations {
         let (state, message) = if entry.complete {
             ("ok", None)

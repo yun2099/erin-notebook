@@ -117,7 +117,11 @@ pub async fn serve(
         return Err("로컬 주소만 사용할 수 있습니다.".into());
     }
     let db_path = instance.folder.join("erin.sqlite3");
-    inventory::initialize(&connect(&db_path)?)?;
+    {
+        let db = connect(&db_path)?;
+        inventory::initialize(&db)?;
+        crate::master::initialize(&db)?;
+    }
     let (stop, mut stopping) = watch::channel(false);
     let cli = Arc::new(Engine::new());
     let app = http::router_with_cli(db_path, addr.port(), stop, cli.clone());

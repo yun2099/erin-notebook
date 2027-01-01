@@ -1,7 +1,7 @@
 //! One loopback API for the official CLI, the browser and optional imports.
 use crate::{
-    cli::{BundleSelection, Engine},
-    connector, exchange, inventory,
+    cli::{BundleSelection, Engine, Profile},
+    connector, exchange, inventory, master,
     server::connect,
 };
 use axum::{
@@ -121,6 +121,8 @@ pub(crate) fn router_with_cli(
         .route("/api/cli/overview", get(cli_overview))
         .route("/api/cli/bundle", post(cli_bundle))
         .route("/api/sync/cli", post(cli_sync))
+        .route("/api/master", get(master_data))
+        .route("/api/master/sync", post(sync_master))
         .route("/api/sync", post(sync))
         .route("/api/sync/preview", post(preview))
         .route("/api/sync/csv", post(csv_preview))
@@ -268,15 +270,58 @@ async fn cli_bundle(State(app): State<App>, body: Body) -> Result<Response, Fail
         .into_response())
 }
 
-async fn cli_sync(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+async fn cli_sync(State(app): State<App>, body: Body) -> ApiResult {
+    let data = payload(body)?;
+    let object = data
+        .as_object()
+        .ok_or_else(|| Failure::invalid("저장 대상은 JSON 객체로 입력하세요."))?;
+    let profile: Option<Profile> = if object.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_value(data)
+                .map_err(|_| Failure::invalid("계정 별칭, 서버, 캐릭터만 입력하세요."))?,
+        )
+    };
     let _guard = app.cli.syncing.try_lock().map_err(|_| {
         Failure(
             StatusCode::CONFLICT,
             "이미 재고를 조회하고 있습니다.".into(),
         )
     })?;
-    let data = app.cli.read().await.map_err(Failure::invalid)?;
-    app.store(data).await
+    let read = app
+        .cli
+        .read_stock(profile)
+        .await
+        .map_err(Failure::invalid)?;
+    let mut result = app
+        .database(move |db| inventory::sync_with_gold(db, &read.payload, read.gold))
+        .await?;
+    if let Some(message) = read.warning {
+        result["warning"] = message.into();
+    }
+    Ok(Json(result))
+}
+
+async fn master_data(State(app): State<App>) -> ApiResult {
+    Ok(Json(app.database(|db| master::read(db)).await?))
+}
+
+async fn sync_master(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
+    let _guard = app.cli.syncing.try_lock().map_err(|_| {
+        Failure(
+            StatusCode::CONFLICT,
+            "다른 CLI 조회가 진행 중입니다.".into(),
+        )
+    })?;
+    let read = app.cli.read_master().await.map_err(Failure::invalid)?;
+    let mut result = app
+        .database(move |db| master::save(db, read.craft, read.alter))
+        .await?;
+    if let Some(warnings) = result["warnings"].as_array_mut() {
+        warnings.extend(read.warnings.into_iter().map(Value::String));
+    }
+    Ok(Json(result))
 }
 async fn preview(body: Body) -> ApiResult {
     let value = payload(body)?;

@@ -9,10 +9,19 @@ const sum=(rows,k)=>rows.reduce((s,r)=>s+(r[k]||0),0);
 function card(k){
   const info=state.stock?.locations[k], rows=data();
   const known=info?.captured_at;
+  const qty=known?n(sum(rows,k)):'—';
   const hint=info?.status==='failed'?'조회 실패':known?`${n(rows.filter(r=>r[k]>0).length)}종`:'미조회';
   return `<button data-place="${k}" class="store ${k}" aria-pressed="false" title="${places[k]}에 있는 재료만 보기">
-    <span class="card-text"><span class="store-name">${places[k]}</span><span class="store-qty">${known?n(sum(rows,k)):'—'}<small>개</small></span>
+    <span class="card-text"><span class="store-name">${places[k]}</span><span class="store-qty ${size(qty)}">${qty}<small>개</small></span>
     <span class="store-meta">${hint}${info?.captured_at?' · '+when(info.captured_at):''}</span></span>${art[k]}</button>`;
+}
+const size=value=>value.length>10?'long':value.length>6?'medium':'';
+function goldCard(){
+  const amount=n(state.stock?.gold);
+  return `<div class="store currency"><span class="card-text">
+    <span class="store-name">보유 골드</span>
+    <span class="store-qty ${size(amount)}"><span id="goldAmount">${amount}</span><small>G</small></span>
+    <span class="store-meta" id="goldAt">${when(state.stock?.gold_at)}</span></span>${art.gold}</div>`;
 }
 function detail(row){
   const meta=state.stock?.locations;
@@ -56,7 +65,8 @@ async function history(){
       const snapshot=await api('inventory?character_id='+id+'&run_id='+r.run_id);
       if(!dialog.open||!$('#run'+i))return;
       modal('재고 이력 · '+when(r.captured_at),
-        `<p>조회되지 않은 위치에는 이 시점까지의 마지막 정상 수량을 표시합니다.</p>`+
+        `<p>조회되지 않은 위치에는 이 시점까지의 마지막 정상 수량을 표시합니다.</p>
+        ${snapshot.gold!=null?`<p>보유 골드 <b>${n(snapshot.gold)} G</b> · ${when(snapshot.gold_at)}</p>`:''}`+
         simpleTable(['아이템명',...Object.values(places),'확인분 소계'],snapshot.rows.map(row=>[
           [row.name,row.variant,row.external_id].filter(Boolean).map(esc).join(' · '),...keys.map(k=>n(row[k])),n(row.subtotal)
         ]))+`<div class="end">${button('back','동기화 기록','left')}</div>`);
@@ -79,15 +89,20 @@ export function renderStock(refresh){
       `<button type="button" disabled title="저장한 재고가 있어야 내보낼 수 있습니다.">${icon('download')}CSV 내보내기</button>`)+
     button('sync','재고 동기화','sync','primary'))+
     `<section class="cli-note" id="cliNote" aria-label="공식 CLI 자료 수집">
-      <div class="cli-intro"><span class="cli-file">${icon('sheet',22)}</span>
-        <div><b>공식 CLI 명세와 조회 응답</b><p id="cliHint">연결 상태를 확인하고 있습니다.</p></div>
+      <div class="cli-intro"><span class="cli-file">${icon('user',22)}</span>
+        <div><b id="targetLabel">공식 CLI 연동</b><p id="cliHint">연결 상태를 확인하고 있습니다.</p>
+          <div id="targetActions" hidden>
+            ${button('editTarget','저장 대상 편집','user','plain')}${button('newTarget','새 저장 대상','plus','plain')}
+          </div>
+        </div>
       </div>
       <div class="cli-links">
-        <button type="button" class="plain" id="masterHelp" aria-haspopup="dialog">${icon('info',16)}마스터 데이터 1회 수집</button>
-        <button type="button" id="openBundle" aria-haspopup="dialog">${icon('download')}CLI 묶음 받기</button>
+        <button type="button" id="masterHelp" aria-haspopup="dialog">${icon('sheet',17)}마스터 데이터 1회 수집</button>
+        <button type="button" class="plain" id="openBundle" aria-haspopup="dialog">${icon('download',16)}CLI 묶음 받기</button>
       </div>
     </section>
-    <div class="stores">${keys.map(card).join('')}</div>
+    <p id="syncWarning" class="warn" role="status" hidden></p>
+    <div class="stores">${keys.map(card).join('')}${goldCard()}</div>
     ${warn?`<p class="warn">${warn}</p>`:''}
     <section class="panel"><div class="bar"><h2>보유 재료 <span id="count" class="badge"></span></h2>
     <div class="filters"><label class="search">${icon('search')}<input id="search" type="search" aria-label="아이템 검색" placeholder="아이템 검색" value="${esc(query)}"></label>

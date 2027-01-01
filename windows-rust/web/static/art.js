@@ -59,4 +59,20 @@ function chest(shared) {
   ${shared?`<path fill="url(#gold)" d="M77 46L93 65L77 85L60 62Z"/><path fill="url(#jewel)" d="M77 53L87 65L77 78L66 63Z"/><path fill="#befffa" stroke="none" d="M77 55L77 65L68 63Z"/><path stroke="#fff7b6" fill="none" d="M77 49V37M70 41L73 47M83 48L86 42"/>`:`<path fill="url(#gold)" d="M65 53L86 56V74L75 80L65 72Z"/><path fill="#452914" stroke="none" d="M74 66A4 4 0 1 1 78 66L79 72H73Z"/><path fill="none" stroke="#ffef9e" d="M68 57L82 59"/>`}
   </g>`);
 }
-export const art = { bag:bag(), personal:chest(false), shared:chest(true) };
+function gold(){
+  const stack=(x,y,count)=>Array.from({length:count},(_,i)=>`
+    <g transform="translate(${x} ${y-i*11})" stroke="#965821">
+      <path d="M-29 0V9C-29 25 29 25 29 9V0Z" fill="url(#gold)"/>
+      <path d="M-20 9v7M-10 12v6M0 13v6M10 12v6M20 9v7" stroke="#b16b26"/>
+      <ellipse rx="29" ry="12" fill="#ffce57"/>
+      <ellipse rx="22" ry="8" fill="#ea9f32" stroke="#fff193"/>
+      <path d="M-12 0 0-6 12 0 0 6Z" fill="#ffed92" stroke="none"/>
+    </g>`).join('');
+  return scene('coin',stack(101,72,6)+stack(61,84,3)+`
+    <g transform="rotate(-20 119 79)" stroke="#925722">
+      <circle cx="119" cy="79" r="25" fill="url(#gold)"/>
+      <circle cx="119" cy="79" r="19" stroke="#fff1a8" fill="#efa42b"/>
+      <path d="M119 64 130 79 119 94 108 79Z" fill="#ffec92"/>
+    </g><path fill="#ffffd7" d="M115 8l3 9 9 3-9 3-3 9-3-9-9-3 9-3Z"/> `);
+}
+export const art = { bag:bag(), personal:chest(false), shared:chest(true), gold:gold() };

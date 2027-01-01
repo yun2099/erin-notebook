@@ -160,6 +160,21 @@ pub fn inventory(db: &Connection, character_id: i64, run_id: Option<i64>) -> Res
         ids[index] = good.map(|s| s.id);
     }
     let rows = stock_lines(&tx, ids).map_err(db_error)?;
+    // Shared storage belongs to a profile, but gold always belongs to the
+    // selected character. Apply the same two historical cutoffs as for stock.
+    let balance: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT g.amount,r.captured_at
+         FROM sync_runs r JOIN gold_snapshots g ON g.run_id=r.id
+         WHERE r.character_id=?1 AND r.status!='failed'
+           AND (?2 IS NULL OR (r.id<=?2 AND r.captured_at<=?3))
+         ORDER BY r.captured_at DESC,r.id DESC LIMIT 1",
+            params![character_id, run_id, cutoff],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    let (gold, gold_at) = balance.unzip();
     tx.commit().map_err(db_error)?;
-    Ok(json!({"locations": info, "rows": rows}))
+    Ok(json!({"locations": info, "rows": rows, "gold": gold, "gold_at": gold_at}))
 }

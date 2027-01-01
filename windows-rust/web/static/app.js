@@ -1,4 +1,5 @@
-import {$,action,api,button,dialog,error,esc,icon,modal,state,toast} from './ui.js';
+import {$,action,api,button,dialog,error,esc,field,icon,modal,run,state,toast} from './ui.js';
+import {openMaster,paintMaster} from './master.js';
 import {renderStock,resetFilters,syncDialog} from './stock.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
@@ -19,7 +20,8 @@ function renderProfile(){
   $('#character').onchange=e=>{
     if(e.target.value==='new'){
       e.target.value=state.id;
-      syncDialog(refresh,'json',true);
+      if(cli.profile_required)targetDialog(true);
+      else syncDialog(refresh,'json',true);
       return;
     }
     refresh(Number(e.target.value)).catch(err=>{renderProfile();error(err);});
@@ -43,7 +45,12 @@ async function refresh(selected=state.id){
   renderStock(refresh);
   $('#sync').onclick=()=>requestCli('read');
   action('#openBundle',bundleDialog);
-  action('#masterHelp',masterHelp);
+  action('#masterHelp',()=>{
+    openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
+    paintStatus();
+  });
+  action('#editTarget',()=>targetDialog(false));
+  action('#newTarget',()=>targetDialog(true));
   paintStatus();
 }
 
@@ -80,14 +87,23 @@ function paintStatus(){
   const connected=cli.state==='connected',locked=!!(operation||cli.busy);
   const listing=connected&&!cli.capabilities_ready;
   const waiting=connected&&!listing&&!cli.inventory_ready;
+  const owner=state.characters.find(c=>c.id===state.id);
+  const manual=!!(cli.inventory_ready&&cli.profile_required);
   const hint=listing?(cli.message||'명령 목록 확인 중'):
     waiting?'재고 응답 형식 확인 대기 중입니다. 묶음으로 명세와 조회 결과를 확인하세요.':
-    connected?'선택한 조회 명령의 응답과 명세를 원본 JSON 파일 하나로 받습니다.':
+    connected&&manual?(owner?'게임에 접속한 캐릭터와 저장 대상이 일치하는지 확인하세요.':'처음 동기화할 때 계정 별칭·서버·캐릭터를 지정하세요.'):
+    connected?'공식 CLI로 보유 재료를 조회할 수 있습니다.':
     help||'연결 상태를 확인하고 있습니다.';
   $('#connection').dataset.tone=tone;
   if($('#connectionLabel').textContent!==label)$('#connectionLabel').textContent=label;
   if($('#sync')){
     $('#cliNote').dataset.tone=tone;
+    const label=manual&&owner?`저장 대상 · ${owner.character} · ${owner.server} (${owner.account})`:
+      manual?'저장 대상 설정':'공식 CLI 연동';
+    if($('#targetLabel').textContent!==label)$('#targetLabel').textContent=label;
+    $('#targetActions').hidden=!manual;
+    $('#editTarget').hidden=!owner;
+    $('#editTarget').disabled=$('#newTarget').disabled=locked;
     if($('#cliHint').textContent!==hint)$('#cliHint').textContent=hint;
     $('#sync').disabled=locked;
     const caption=operation==='read'?'조회 중…':'재고 동기화';
@@ -96,7 +112,15 @@ function paintStatus(){
     if($('#character'))$('#character').disabled=operation==='read';
   }
   $('#shutdown').disabled=!!operation;
-  if(!dialog.open||!$('#cliPanel'))return;
+  if(!dialog.open)return;
+  if($('#targetForm')){
+    $('#targetSave').disabled=locked||!cli.profile_required||!cli.inventory_ready;
+    $('#targetSave').textContent=operation==='read'?'동기화 중…':'이 대상으로 동기화';
+    $('#targetOffline').hidden=!!(connected&&cli.profile_required&&cli.inventory_ready);
+    return;
+  }
+  if($('#masterPanel'))return paintMaster(cli,operation);
+  if(!$('#cliPanel'))return;
   $('#cliSummary').dataset.tone=tone;
   $('#cliName').textContent=label;
   $('#cliMessage').textContent=cli.message||help||(connected?'공식 CLI 연결을 확인했습니다.':'공식 CLI의 응답을 기다리고 있습니다.');
@@ -140,18 +164,39 @@ async function readStatus(force=false){
   }
 }
 
-function masterHelp(){
-  modal('마스터 데이터 1회 수집',`
-    <span class="tag">명세 확인 대기</span>
-    <p>v0.2.1에서는 공식 CLI가 제공하는 명령과 조회 응답을 파일로 확인할 수 있습니다. 마스터 데이터의 자동 등록은 지원 범위를 확인한 뒤 추가할 예정입니다.</p>
-    <dl class="scope-list">
-      <dt>${icon('bag')}재고 동기화</dt>
-      <dd>가방·개인보관함·공용보관함의 재료와 골드처럼 수시로 바뀌는 정보를 대상으로 합니다. 현재는 응답 형식이 확인된 재고만 동기화합니다.</dd>
-      <dt>${icon('sheet')}마스터 데이터 1회 수집</dt>
-      <dd>가공 레시피, 물물교환 조건, 골드 상점의 가격과 구매 한도가 대상입니다. 실제 조회 가능 여부는 CLI 명세와 응답에서 확인해야 합니다.</dd>
-    </dl>
-    <div class="end">${button('masterBundle','CLI 묶음 받기','download','primary')}</div>`);
-  action('#masterBundle',bundleDialog);
+function targetDialog(fresh){
+  const owner=fresh?null:state.characters.find(c=>c.id===state.id);
+  const labels={account:'계정 별칭',server:'서버',character:'캐릭터'};
+  modal('재고 저장 대상',`<form id="targetForm">
+    <p>재고 응답에는 캐릭터 이름이 없습니다. 게임에 접속한 캐릭터와 일치하는 저장 대상을 입력하세요.</p>
+    <div class="fields">${Object.entries(labels).map(([key,label])=>
+      field(label,key,owner?.[key]||'','text','required maxlength="160" autocomplete="off"')).join('')}</div>
+    <p>계정은 이 PC에서 구별할 별칭을 사용하세요. 같은 계정과 서버의 캐릭터들은 공용보관함을 공유합니다.</p>
+    <p>동기화하면 세 위치의 재고가 새 목록으로 갱신됩니다. 재료·음식 등 소모품이 대상이며 장비·의상·펫은 제외됩니다. 이전 기록은 유지됩니다.</p>
+    <p id="targetOffline" class="warn" hidden>현재 CLI 연결을 확인해 주세요.</p>
+    <div class="end">${button('targetCancel','취소')}<button id="targetSave" class="primary">이 대상으로 동기화</button></div>
+  </form>`);
+  action('#targetCancel',()=>dialog.close());
+  $('#targetForm').onsubmit=run(async e=>{
+    const target=Object.fromEntries([...new FormData(e.target)].map(([k,v])=>[k,v.trim()]));
+    if(Object.values(target).some(value=>!value))throw Error('계정 별칭·서버·캐릭터를 모두 입력하세요.');
+    await requestCli('read',target,e.target);
+  });
+  paintStatus();
+}
+
+async function collectMaster(){
+  if(operation||cli.busy)throw Error('다른 CLI 요청이 진행 중입니다.');
+  if(cli.state!=='connected'||!cli.master_ready)throw Error('공식 CLI 연결과 제작·가공 명령을 확인하세요.');
+  operation='master';
+  paintStatus();
+  try{
+    return await api('master/sync',{});
+  }finally{
+    operation='';
+    paintStatus();
+    if(!stopped)readStatus();
+  }
 }
 
 function connectionDetails(){showCli(false);}
@@ -162,6 +207,7 @@ function showCli(bundle){
     <div class="cli-summary" id="cliSummary"><b id="cliName"></b>${button('checkAgain','다시 확인','sync')}</div>
     <p id="cliMessage"></p>
     <p id="capHint"></p>
+    ${bundle?'<p class="diagnostic">원본 진단용 파일입니다. 가공 진행 현황은 이 묶음에서만 확인할 수 있습니다.</p>':''}
     ${bundle?'<div id="cliOverview"></div><p id="bundleResult" role="status" hidden></p>':`
       <dl class="cli-details"><dt>마지막 확인</dt><dd id="cliChecked"></dd><dt>재고 동기화</dt><dd id="cliInventory"></dd></dl>
       <h3>조회 명령과 원본 응답</h3>
@@ -327,22 +373,39 @@ async function capabilities(download){
   }
 }
 
-async function requestCli(kind){
-  if(stopped||operation||cli.busy||(kind==='read'&&Date.now()<readAfter))return;
+async function requestCli(kind,entered=null,form=null){
+  if(stopped||operation||cli.busy||(kind==='read'&&!entered&&Date.now()<readAfter))return;
   operation=kind;
   if(dialog.open)$('#err').hidden=true;
   paintStatus();
   try{
     if(kind==='check'||cli.state!=='connected'||!cli.capabilities_ready||!cli.inventory_ready)await readStatus(true);
-    if(kind==='check'||stopped)return;
+    if(kind==='check'||stopped||(form&&(!dialog.open||!form.isConnected)))return;
     if(cli.state!=='connected'||!cli.capabilities_ready||!cli.inventory_ready||cli.busy){
       if(!dialog.open)connectionDetails();
       return;
     }
+    let target={};
+    if(cli.profile_required){
+      const profile=entered||state.characters.find(c=>c.id===state.id);
+      if(!profile){
+        if(!dialog.open)targetDialog(true);
+        return;
+      }
+      const {account,server,character}=profile;
+      target={account,server,character};
+    }else if(entered){
+      throw Error('CLI의 프로필 설정이 변경되었습니다. 창을 닫고 재고 동기화를 다시 실행하세요.');
+    }
     readAfter=Date.now()+500;
-    const result=await api('sync/cli',{});
+    const result=await api('sync/cli',target);
+    if(form?.isConnected&&dialog.open)dialog.close();
     resetFilters();
     await refresh(result.character_id);
+    if(result.warning&&state.id===result.character_id&&$('#syncWarning')){
+      $('#syncWarning').textContent=result.warning;
+      $('#syncWarning').hidden=false;
+    }
     toast(result.status==='ok'?'재고를 조회하고 저장했습니다.':result.status==='partial'?'일부 위치의 조회가 실패했습니다.':'조회에 실패해 기존 재고를 유지했습니다.');
   }catch(e){
     if(!dialog.open)connectionDetails();

@@ -1,5 +1,6 @@
 //! Derive a short-lived list of zero-argument reads from local capabilities.
-//! A title, description or similar-sounding name never grants permission.
+//! The Windows CLI has its own reviewed allowlist. Its BodyExample strings
+//! are documentation and are never used as arguments.
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +30,7 @@ pub(super) struct Read {
     pub id: String,
     pub name: String,
     topic: &'static str,
+    official: bool,
 }
 
 pub(super) struct Catalog {
@@ -58,9 +60,16 @@ fn section(s: &str) -> Option<Group> {
 
 fn name_of(v: &Value) -> Option<&str> {
     v.as_str().or_else(|| {
-        ["name", "command", "commandName", "command_name", "id"]
-            .iter()
-            .find_map(|s| v[s].as_str())
+        [
+            "Command",
+            "name",
+            "command",
+            "commandName",
+            "command_name",
+            "id",
+        ]
+        .iter()
+        .find_map(|s| v[s].as_str())
     })
 }
 
@@ -134,9 +143,16 @@ impl Group {
 // Negative and contradictory evidence always overrides a query section.
 fn classify(spec: &Value) -> Group {
     let mut access = Group::Unspecified;
-    if ["annotations", "metadata", "flags"]
-        .iter()
-        .any(|k| spec.get(k).is_some_and(|v| !v.is_object() && !v.is_null()))
+    if [
+        "annotations",
+        "metadata",
+        "flags",
+        "Annotations",
+        "Metadata",
+        "Flags",
+    ]
+    .iter()
+    .any(|k| spec.get(k).is_some_and(|v| !v.is_object() && !v.is_null()))
     {
         return Group::Action;
     }
@@ -146,6 +162,10 @@ fn classify(spec: &Value) -> Group {
         &spec["metadata"],
         &spec["flags"],
         &spec["permissions"],
+        &spec["Annotations"],
+        &spec["Metadata"],
+        &spec["Flags"],
+        &spec["Permissions"],
     ] {
         let Some(fields) = v.as_object() else {
             continue;
@@ -196,6 +216,7 @@ fn classify(spec: &Value) -> Group {
                 | "hassideeffect"
                 | "hassideeffects"
                 | "requiresconfirmation"
+                | "requiresconfirm"
                 | "requiresapproval" => {
                     if value != false {
                         return Group::Action;
@@ -488,6 +509,67 @@ fn topic(name: &str) -> Option<&'static str> {
     })
 }
 
+// The observed Windows manifest has no readOnly bit. An exact reviewed
+// command, matching output fields AND a matching query declaration are
+// required. Unknown get_* names and executable examples grant no access.
+fn windows_topic(name: &str, spec: &Value) -> Option<&'static str> {
+    let (topic, prefix, fields): (_, _, &[&str]) = match name {
+        "get_items" => (
+            "가방·개인·공용보관함",
+            "List owned items",
+            &[
+                "DisplayName",
+                "Count",
+                "Location",
+                "inventory",
+                "account_storage",
+                "character_storage",
+            ],
+        ),
+        "get_inventory" => (
+            "가방 무게",
+            "Query current/max inventory weight",
+            &["CurrentInventoryWeight", "MaxInventoryWeight"],
+        ),
+        "get_currencies" => (
+            "재화",
+            "Query my main currency balances",
+            &["DisplayName", "Amount"],
+        ),
+        "get_my_info" => (
+            "캐릭터",
+            "Query my character",
+            &["RealmName", "LivingSkills"],
+        ),
+        "get_gatherable_items" => (
+            "채집 가능 목록",
+            "List every gatherable item",
+            &["DisplayName", "ToolOk"],
+        ),
+        "get_alterable_items" => (
+            "가공 목록·부족 재료",
+            "List altering recipes",
+            &["DisplayName", "ProducedPerWork", "MissingIngredients"],
+        ),
+        "get_altering_works" => (
+            "가공 진행 현황",
+            "Query in-progress and completed altering works",
+            &["works", "RemainingSeconds"],
+        ),
+        "get_craftable_items" => (
+            "제작 레시피",
+            "List crafting recipes",
+            &["DisplayName", "ProducedPerCraft", "Ingredients"],
+        ),
+        _ => return None,
+    };
+    let example = spec["OutputExample"].as_str()?;
+    (spec["Command"] == name
+        && spec["Description"].as_str()?.starts_with(prefix)
+        && fields.iter().all(|field| example.contains(field)))
+    .then_some(topic)
+}
+
 impl Catalog {
     pub fn parse(raw: &Value) -> Self {
         let mut all = vec![];
@@ -504,17 +586,24 @@ impl Catalog {
         let mut skipped = vec![];
         for entry in all {
             let name = entry.name;
+            let official = entry.spec.get("Command").is_some();
+            let access = entry.section.combine(classify(entry.spec));
+            let topic = if official {
+                windows_topic(name, entry.spec)
+            } else {
+                topic(name)
+            };
             let skip = if duplicates.contains(&key(name))
-                || ["name", "command", "commandName", "command_name"]
+                || ["Command", "name", "command", "commandName", "command_name"]
                     .iter()
                     .any(|k| entry.spec.get(k).is_some_and(|v| v != name))
             {
                 Some("명령 이름이 중복되거나 서로 다릅니다.")
-            } else if entry.section.combine(classify(entry.spec)) != Group::Query {
+            } else if access == Group::Action || (!official && access != Group::Query) {
                 Some("조회 전용임을 확인하지 못했거나 변경 권한이 있습니다.")
             } else if !accepts_no_args(entry.spec) {
                 Some("필수 인수가 있거나 인수 명세를 확인할 수 없습니다.")
-            } else if let Some(topic) = topic(name) {
+            } else if let Some(topic) = topic {
                 let id = format!(
                     "{:x}",
                     Sha256::digest(serde_json::to_vec(&(name, entry.spec)).unwrap())
@@ -523,10 +612,11 @@ impl Catalog {
                     id,
                     name: name.to_owned(),
                     topic,
+                    official,
                 });
                 None
             } else {
-                Some("수집 대상인 재고·캐릭터·생활 조회 명령으로 확인하지 못했습니다.")
+                Some("허용 목록에 없거나 조회 전용 명세를 확인할 수 없습니다.")
             };
             if let Some(reason) = skip {
                 skipped.push(json!({"name":name,"reason":reason}));
@@ -541,6 +631,22 @@ impl Catalog {
             revision: format!("{:x}", hash.finalize()),
             reads,
             skipped,
+        }
+    }
+
+    pub fn supports(&self, name: &str) -> bool {
+        self.reads.iter().any(|r| r.official && r.name == name)
+    }
+
+    pub fn windows_selection(&self, names: &[&str]) -> Selection {
+        Selection {
+            revision: self.revision.clone(),
+            ids: self
+                .reads
+                .iter()
+                .filter(|r| r.official && names.contains(&r.name.as_str()))
+                .map(|r| r.id.clone())
+                .collect(),
         }
     }
 
