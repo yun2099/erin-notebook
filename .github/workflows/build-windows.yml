@@ -38,7 +38,7 @@ jobs:
       - name: Build standalone executable
         run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin erin-notebook
 
-      - name: Verify portable startup, stock, merchants and market
+      - name: Verify portable startup, stock, crafting, trends and market
         run: ./.github/scripts/smoke-windows.ps1
 
       - name: Record the tested commit and executable checksum

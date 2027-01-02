@@ -101,7 +101,7 @@ export function renderStock(refresh){
       </div>
       <div class="cli-links">
         <button type="button" id="showWorks" aria-haspopup="dialog">${icon('clock',17)}가공 현황</button>
-        <button type="button" id="masterHelp" aria-haspopup="dialog">${icon('sheet',17)}마스터 데이터 1회 수집</button>
+        <button type="button" id="masterHelp" aria-haspopup="dialog">${icon('sheet',17)}공식 목록 수집</button>
         <button type="button" class="plain" id="openBundle" aria-haspopup="dialog">${icon('download',16)}CLI 묶음 받기</button>
       </div>
     </section>

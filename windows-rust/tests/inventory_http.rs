@@ -5,7 +5,7 @@ use axum::{
     response::Response,
     Router,
 };
-use erin_notebook::{http::router, inventory};
+use erin_notebook::{http::router, initialize_database, inventory};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -18,8 +18,7 @@ fn app() -> (TempDir, Router, watch::Receiver<bool>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("테스트.sqlite3");
     let db = Connection::open(&path).unwrap();
-    inventory::initialize(&db).unwrap();
-    erin_notebook::stats::initialize(&db).unwrap();
+    initialize_database(&db).unwrap();
     let (tx, rx) = watch::channel(false);
     (dir, router(path, 49101, tx), rx)
 }
@@ -134,47 +133,6 @@ async fn only_local_json_can_signal_shutdown() {
     assert!(*stop.borrow());
 }
 
-#[tokio::test]
-async fn rates_preview_apply_revisions_and_atomic_rejection() {
-    let (_dir, api, _) = app();
-    let target = json!({"activity":"가상 채집","item":"가상 원목","percent":7.5});
-    let history = || post("/api/stats/rate-history", &target);
-    let start = ok(&api, post("/api/stats/rate", &target)).await;
-    assert_eq!(start["summary"][0]["sample_count"], 0);
-    assert!(start["summary"][0]["yield_per_attempt"].is_null());
-    let csv="\u{feff}활동,아이템,공식 확률(%),출처,적용일\r\n가상 채집,가상 원목,20%,\"예시, 첫 장\",2026-05-06\r\n가상 채집,가상 가지,0,,";
-    let load = |text: &str, apply| post("/api/stats/import", &json!({"text":text,"apply":apply}));
-    let preview = ok(&api, load(csv, false)).await;
-    assert_eq!(preview["rates"][0]["change"], "update");
-    assert_eq!(preview["rates"][1]["change"], "add");
-    assert_eq!(
-        ok(&api, history()).await["history"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let bad = format!("{csv}\r\n가상 채집,예시 도구,125%,,");
-    assert_eq!(send(&api, load(&bad, true)).await.status(), 422);
-    assert_eq!(ok(&api, post("/api/stats/read", &json!({}))).await, start);
-    let end = ok(&api, load(csv, true)).await;
-    assert_eq!(end["summary"].as_array().unwrap().len(), 2);
-    assert_eq!(ok(&api, load(csv, false)).await["rates"], json!([]));
-    let tsv = "활동\t아이템\t공식 확률(%)\n가상 채집\t가상 원목\t21";
-    ok(&api, load(tsv, true)).await;
-    let rows = ok(&api, history()).await;
-    assert_eq!(rows["history"][0]["percent"], 21.0);
-    assert_eq!(rows["history"][1]["source"], "예시, 첫 장");
-    assert_eq!(rows["history"][1]["effective_date"], "2026-05-06");
-    assert_eq!(rows["history"][2]["percent"], 7.5);
-    assert_eq!(
-        send(&api, post("/api/stats/delete", &target))
-            .await
-            .status(),
-        404
-    );
-}
-
 fn stock_sample(actor: &str, days_ago: i64, places: Value) -> Value {
     let at = chrono::Utc::now() - chrono::TimeDelta::days(days_ago);
     json!({"account":"연습","server":"가상 서버","character":actor,
@@ -183,115 +141,6 @@ fn stock_sample(actor: &str, days_ago: i64, places: Value) -> Value {
 
 fn place(qty: i64) -> Value {
     json!({"complete":true,"items":[{"name":"가상 원목","qty":qty}]})
-}
-
-#[tokio::test]
-async fn drop_intervals_are_rechecked_on_write_and_reusable_after_cancel() {
-    let (_dir, api, _) = app();
-    for (day, places) in [
-        (4, json!({"bag":place(6)})),
-        (3, json!({"shared":place(2)})),
-        (2, json!({"bag":place(10)})),
-        (1, json!({"bag":place(20),"shared":{"complete":false}})),
-    ] {
-        ok(
-            &api,
-            post("/api/sync", &stock_sample("가상 하나", day, places)),
-        )
-        .await;
-    }
-    let delta = |a, b| {
-        post(
-            "/api/stats/delta",
-            &json!({"character_id":1,"before_run":a,"after_run":b}),
-        )
-    };
-    for (a, b) in [(1, 2), (3, 1), (3, 3), (1, 4)] {
-        assert_eq!(send(&api, delta(a, b)).await.status(), 422);
-    }
-    let diff = ok(&api, delta(1, 3)).await;
-    assert_eq!(
-        diff["changed"],
-        json!([{"item":"가상 원목","before":6,"after":10,"change":4}])
-    );
-    let mut data = json!({"character_id":1,"before_run":1,"after_run":3,
-        "item":"가상 원목","activity":"가상 채집","attempts":6,"quantity":3,"successes":2});
-    let observe = |d: &Value| post("/api/stats/observe", d);
-    assert_eq!(ok(&api, post("/api/stats/delta", &data)).await["change"], 4);
-    assert_eq!(send(&api, observe(&data)).await.status(), 422);
-    data["confirmed"] = true.into();
-    data["after_run"] = 2.into();
-    assert_eq!(send(&api, observe(&data)).await.status(), 422);
-    data["after_run"] = 3.into();
-    let first = ok(&api, observe(&data)).await;
-    let row = &first["observations"][0];
-    assert_eq!(row["raw_change"], 4);
-    assert_eq!(row["quantity"], 3);
-    assert_eq!(send(&api, observe(&data)).await.status(), 422);
-    let mut other = data.clone();
-    other["item"] = "가상 가지".into();
-    other["quantity"] = 0.into();
-    other["successes"] = 0.into();
-    other["attempts"] = 7.into();
-    assert_eq!(send(&api, observe(&other)).await.status(), 422);
-    other["attempts"] = 6.into();
-    ok(&api, observe(&other)).await;
-    let cancel = || {
-        post(
-            "/api/stats/cancel",
-            &json!({"character_id":1,"observation_id":row["id"]}),
-        )
-    };
-    let after = ok(&api, cancel()).await;
-    assert_eq!(after["observations"].as_array().unwrap().len(), 1);
-    assert_eq!(send(&api, cancel()).await.status(), 422);
-    let redo = ok(&api, observe(&data)).await;
-    assert_ne!(redo["observations"][0]["id"], row["id"]);
-    assert_eq!(redo["observations"].as_array().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn drop_scope_controls_incomplete_success_counts_and_wilson_interval() {
-    let (_dir, api, _) = app();
-    for actor in ["가상 하나", "가상 둘"] {
-        ok(
-            &api,
-            post(
-                "/api/sync",
-                &stock_sample(actor, 1, json!({"bag":place(1)})),
-            ),
-        )
-        .await;
-    }
-    let mut input = json!({"activity":"가상 채집","condition":"예시 도구","item":"가상 원목",
-        "percent":50,"character_id":1,"attempts":10,"quantity":15,"successes":5});
-    ok(&api, post("/api/stats/rate", &input)).await;
-    let a = ok(&api, post("/api/stats/observe", &input)).await;
-    let stats = &a["summary"][0];
-    assert_eq!(stats["within_ci"], true);
-    assert_eq!(stats["success_percent"], 50.0);
-    assert_eq!(stats["yield_per_attempt"], 1.5);
-    assert!((stats["ci_low_percent"].as_f64().unwrap() - 23.6593).abs() < 0.0001);
-    input["character_id"] = 2.into();
-    input["successes"] = Value::Null;
-    input["scope"] = "all".into();
-    let b = ok(&api, post("/api/stats/observe", &input)).await;
-    assert_eq!(b["summary"][0]["attempts"], 20);
-    assert_eq!(b["summary"][0]["sample_count"], 2);
-    for key in [
-        "successes",
-        "success_percent",
-        "ci_low_percent",
-        "ci_high_percent",
-        "within_ci",
-    ] {
-        assert_eq!(b["summary"][0].get(key), Some(&Value::Null));
-    }
-    assert_eq!(b["observations"][0]["server"], "가상 서버");
-    assert_eq!(b["observations"][0]["character"], "가상 둘");
-    assert_eq!(b["observations"][0]["account"], "연습");
-    let selected = post("/api/stats/read", &json!({"character_id":1}));
-    assert_eq!(ok(&api, selected).await, a);
 }
 
 #[tokio::test]
@@ -348,4 +197,183 @@ async fn trends_carry_prior_stock_share_only_storage_and_filter_gold() {
             422
         );
     }
+}
+
+const LEGACY_TABLES: [&str; 10] = [
+    "recipe_edits",
+    "merchant_offers",
+    "merchant_usage",
+    "merchant_cancellations",
+    "merchant_reset",
+    "activities",
+    "official_rates",
+    "observations",
+    "observation_items",
+    "observation_cancellations",
+];
+
+#[tokio::test]
+async fn new_database_omits_retired_features_and_unknown_routes_are_not_found() {
+    let (dir, api, _) = app();
+    let db = Connection::open(dir.path().join("테스트.sqlite3")).unwrap();
+    for name in LEGACY_TABLES {
+        assert!(!db.table_exists(None, name).unwrap(), "{name}");
+    }
+    assert_eq!(ok(&api, get("/api/market")).await, json!({"entries":[]}));
+    assert_eq!(ok(&api, get("/api/recipes")).await, json!({"recipes":[]}));
+    for path in [
+        "/api/stats/read",
+        "/api/stats/observe",
+        "/api/merchant/read",
+        "/api/merchant/record",
+        "/api/recipes/save",
+        "/api/recipes/import",
+        "/api/recipes/remove",
+    ] {
+        for req in [
+            post(path, &json!({})),
+            get(path),
+            Request::post(path)
+                .header("host", HOST)
+                .body(Body::empty())
+                .unwrap(),
+        ] {
+            assert_eq!(
+                send(&api, req).await.status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+    }
+    for path in [
+        "stats.js",
+        "stats-forms.js",
+        "stats.css",
+        "merchant.js",
+        "supply.js",
+        "supply.css",
+    ] {
+        assert_eq!(
+            send(&api, get(&format!("/static/{path}"))).await.status(),
+            404,
+            "{path}"
+        );
+    }
+    for path in [
+        "chart.js",
+        "chart.css",
+        "market-page.js",
+        "market.css",
+        "planner.js",
+        "recipes.js",
+    ] {
+        assert_eq!(
+            send(&api, get(&format!("/static/{path}"))).await.status(),
+            200,
+            "{path}"
+        );
+    }
+}
+
+// Compare all persisted columns, including the old settings and cancelled rows.
+fn legacy_contents(db: &Connection) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    LEGACY_TABLES
+        .iter()
+        .map(|name| {
+            let mut stmt = db
+                .prepare(&format!("SELECT * FROM {name} ORDER BY 1,2"))
+                .unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|i| row.get(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap();
+            let records = rows.collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert!(!records.is_empty(), "{name}");
+            records
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn reopening_v050_preserves_old_rows_and_active_caches_through_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v050.sqlite3");
+    let before = {
+        let mut db = Connection::open(&path).unwrap();
+        initialize_database(&db).unwrap();
+        let mut data = stock_sample(
+            "가상 하나",
+            2,
+            json!({"bag":place(4),"personal":place(2),"shared":place(1)}),
+        );
+        data["source"] = "cli".into();
+        inventory::sync_with_gold(&mut db, &data, Some(1400)).unwrap();
+        db.execute_batch(
+            r#"
+            INSERT INTO master_items VALUES ('craft','가상 판자','null','2025-02-01T00:00:00Z',
+                '{"DisplayName":"가상 판자","ProducedPerCraft":2,"Craftable":true,"SuccessRate":95,
+                "Ingredients":[{"DisplayName":"가상 원목","Required":5,"Owned":7}]}');
+            INSERT INTO market_cache VALUES ('가상 원목','2025-02-01T00:00:00Z',
+                '[{"in_stock":true,"unit_price":120,"tiers":[{"unit_price":120,"qty":3}]}]');
+        "#,
+        )
+        .unwrap();
+        db.execute_batch(include_str!("fixtures/v0_5_0.sql"))
+            .unwrap();
+        legacy_contents(&db)
+    };
+    let db = Connection::open(&path).unwrap();
+    initialize_database(&db).unwrap();
+    let (stop, _) = watch::channel(false);
+    let api = router(path, 49101, stop);
+    let market = ok(&api, get("/api/market")).await;
+    assert_eq!(market["entries"][0]["rows"][0]["tiers"][0]["qty"], 3);
+    let master = ok(&api, get("/api/master")).await;
+    assert_eq!(master["craft"]["count"], 1);
+    let list = ok(&api, get("/api/recipes")).await;
+    let entries = list["recipes"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["yield_qty"], 2);
+    let stock = ok(&api, get("/api/inventory?character_id=1")).await;
+    assert_eq!(stock["gold"], 1400);
+    assert_eq!(stock["rows"][0]["total"], 7);
+    let request = json!({"character_id":1,"qty":4,"recipe_id":entries[0]["id"]});
+    let plan = ok(&api, post("/api/plan", &request)).await;
+    assert_eq!(
+        plan["raw"],
+        json!([{"name":"가상 원목","needed":10,"used":7,"missing":3}])
+    );
+    assert_eq!(plan["steps"][0]["batches"], 2);
+    for field in ["work_sec", "elapsed_sec", "times", "schedule"] {
+        assert!(plan.get(field).is_none(), "{field}");
+    }
+    let bad = json!({"name":"가상 판자","qty":1,"slots":3});
+    assert_eq!(send(&api, post("/api/plan", &bad)).await.status(), 422);
+    assert_eq!(ok(&api, get("/api/inventory?character_id=1")).await, stock);
+
+    let data = stock_sample("가상 하나", 1, json!({"bag":place(9)}));
+    ok(&api, post("/api/sync", &data)).await;
+    let trends = ok(&api, get("/api/trends?character_id=1&item_id=1")).await;
+    assert_eq!(trends["item"]["latest"], 12);
+    assert_eq!(trends["gold"]["latest"], 1400);
+    assert_eq!(
+        ok(&api, post("/api/plan", &request)).await["raw"],
+        json!([])
+    );
+    assert_eq!(ok(&api, get("/api/master")).await, master);
+    assert_eq!(ok(&api, get("/api/market")).await, market);
+    assert_eq!(
+        ok(&api, get("/api/inventory?character_id=1&run_id=1")).await["rows"],
+        stock["rows"]
+    );
+    assert_eq!(legacy_contents(&db), before);
+    assert!(!db
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap());
 }

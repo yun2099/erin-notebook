@@ -1,77 +1,37 @@
-#recipePage .bar{flex-wrap:wrap}
-#recipePage .filters{flex-wrap:wrap}
-#recipePage .rc-table{table-layout:fixed;white-space:normal}
-.rc-table th:first-child{width:28%}
-.rc-table th:nth-child(3){width:13%}
-.rc-table th:nth-child(4){width:16%}
-.rc-table th:last-child{width:177px;text-align:center}
-.rc-table .actions{justify-content:flex-end;gap:16px}
-.rc-table .actions [data-plan]{color:var(--green);min-height:36px;padding:7px 10px;font-size:13px;gap:4px}
+#recipePage .bar,#recipePage .filters{flex-wrap:wrap}
+.rc-table{table-layout:fixed;white-space:normal}
+.rc-table th:first-child{width:25%}
+.rc-table th:nth-child(3){width:20%}
+.rc-table th:nth-child(4){width:15%}
+.rc-table th:last-child{width:126px}
+.rc-table :is(th,td):last-child{text-align:center}
+.rc-table [data-plan]{color:var(--green);min-height:36px;padding:7px 10px;font-size:13px;gap:4px}
 .rc-table td{padding-block:14px}
-#recipePage .rc-table .item{white-space:normal;overflow-wrap:anywhere}
-.rc-output{min-width:0}
-.rc-output small{margin-top:3px;line-height:1.4}
-.rc-output strong{font-size:14px;font-weight:600}
+.rc-table td>small{display:block;color:var(--muted);margin-top:3px}
+.rc-table .item small{margin-top:3px}
 .rc-inputs{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px}
 .rc-inputs span{min-width:0}
-.rc-table details,.rc-preview details{margin-top:3px}
-.rc-table summary,.rc-preview summary{font-size:12px}
-.rc-table small,.rc-preview small{display:block;color:var(--muted)}
+.rc-inputs small{color:var(--muted)}
+.rc-inputs>small{width:100%}
 .rc-empty{display:grid;justify-items:center;align-content:center;gap:8px;min-height:220px;color:var(--muted);font-size:14px;padding:25px;text-align:center;border-top:1px solid var(--line)}
 .rc-empty svg{color:var(--green);margin-bottom:5px}
 .rc-empty b{font-size:16px;color:var(--ink)}
 .rc-tip{display:flex;align-items:baseline;gap:8px;font-size:13px}
 .rc-tip svg{align-self:flex-start;margin-top:4px}
-.rc-group{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin:16px 0 7px}
-.rc-group h3{font-size:16px;margin:0}
-.rc-group button{color:var(--green);min-height:32px}
-.rc-line{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(82px,30%) 30px;gap:8px;margin-top:7px}
-.rc-line[data-level]{grid-template-columns:repeat(2,minmax(0,1fr)) 30px}
-.rc-line input{border:1px solid #d5ded6;border-radius:9px;padding:9px 11px;width:100%;min-height:40px}
-.rc-line button{height:35px}
-.rc-line button:enabled:hover{color:#ac452c}
-#recipeForm p,#recipeBulk p{font-size:13px;line-height:1.65}
-#recipeForm .fields{margin-top:0}
-#recipeForm .fields label:last-child{grid-column:auto}
-#recipeForm .fields :is(input[readonly],select:disabled){background:#f5f7f3;color:#63746c;opacity:1}
-#recipeForm .end,#recipeBulk .end{flex-wrap:wrap}
-dialog:has(#recipeConfirm[hidden]){max-width:min(680px,94vw)}
-#recipeHeader{line-height:1.85;tab-size:1}
-#recipeSheet{font-size:13px;tab-size:4}
-#recipeChanges{color:var(--green);font-size:14px}
-.rc-preview{color:var(--ink);border-radius:10px;border:1px solid var(--line);margin-top:10px;max-height:35vh;overflow:auto;overscroll-behavior:contain}
-.rc-preview>div{font-size:13px;padding:12px 14px}
-.rc-preview>div+div{border-top:1px solid var(--line)}
-.rc-preview b{margin:0 6px;font-size:14px}
-.rc-preview .rc-inputs{color:#56675d;margin:5px 0}
-@media(max-width:940px){
- .rc-table th:last-child{width:155px}
+@media(max-width:990px){
  .rc-table th,.rc-table td{padding-inline:10px}
- .rc-table .actions{gap:10px}
+ .rc-table th:last-child{width:104px}
 }
 @media(max-width:760px){
- #recipePage .filters{width:100%}
- #recipePage .search{flex:1 0 100%}
- #recipePage .search input{width:100%}
- #recipePage .select{flex:1;min-width:0}
- #recipePage .select select{width:100%}
+ #recipePage .filters,#recipePage .search input{width:100%}
+ #recipePage .search{flex:1;min-width:120px}
  .rc-table,.rc-table tbody{display:block}
  .rc-table thead{display:none}
- .rc-table tr{display:grid;padding:15px 17px;gap:9px}
- .rc-table td{display:block;padding:0;height:auto;font-size:13px;min-width:0}
- .rc-table td[data-label]{display:grid;grid-template-columns:45px minmax(0,1fr);align-items:baseline}
+ .rc-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:16px 17px;gap:10px}
+ .rc-table td,.rc-table td:first-child,.rc-table td:last-child{display:block;padding:0;height:auto;font-size:13px;min-width:0}
+ .rc-table td:last-child{grid-row:1;grid-column:2}
+ .rc-table td[data-label]{grid-column:1/-1;display:grid;grid-template-columns:66px minmax(0,1fr);align-items:baseline}
  .rc-table td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px}
- .rc-table td details{grid-column:2}
- .rc-table .tag{justify-self:start}
- .rc-table .actions{gap:20px}
- .rc-table .actions [data-edit]{min-height:36px}
+ .rc-table td[data-label]>*{grid-column:2;justify-self:start}
  .rc-table .item{gap:10px;font-size:15px}
-}
-@media(max-width:460px){
- #recipeAdd{grid-row:1;grid-column:1/-1}
- #recipeForm .fields,.rc-line{gap:9px 6px}
- #recipeForm input,#recipeForm select{padding:9px 7px}
- #recipeForm .end{gap:7px}
- #recipeForm .end button{padding:7px 11px}
- #recipeForm .end .danger{padding-left:0}
 }

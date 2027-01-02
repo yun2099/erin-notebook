@@ -107,6 +107,13 @@ pub(crate) fn connect(path: &Path) -> Result<Connection, String> {
     Ok(db)
 }
 
+/// Initialize only the active schemas on a private startup connection.
+pub fn initialize_database(db: &Connection) -> Result<(), String> {
+    inventory::initialize(db)?;
+    crate::master::initialize(db)?;
+    crate::cli::market::initialize(db)
+}
+
 pub async fn serve(
     listener: TcpListener,
     instance: Instance,
@@ -119,11 +126,7 @@ pub async fn serve(
     let db_path = instance.folder.join("erin.sqlite3");
     {
         let db = connect(&db_path)?;
-        inventory::initialize(&db)?;
-        crate::recipes::initialize(&db)?;
-        crate::merchant::initialize(&db)?;
-        crate::cli::market::initialize(&db)?;
-        crate::stats::initialize(&db)?;
+        initialize_database(&db)?;
     }
     let (stop, mut stopping) = watch::channel(false);
     let cli = Arc::new(Engine::new());

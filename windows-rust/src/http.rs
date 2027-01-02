@@ -1,9 +1,9 @@
 //! One loopback API for the official CLI, the browser and optional imports.
 use crate::{
     cli::{market, BundleSelection, Engine, Profile},
-    connector, exchange, inventory, master, merchant, planner, recipes,
+    connector, exchange, inventory, master, planner, recipes,
     server::connect,
-    stats, update,
+    update,
 };
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
@@ -127,12 +127,7 @@ pub(crate) fn router_with_cli(
         .route("/api/cli/realm", post(realm))
         .route("/api/cli/weight", post(weight))
         .route("/api/recipes", get(recipe_list))
-        .route("/api/recipes/save", post(save_recipe))
-        .route("/api/recipes/remove", post(remove_recipe))
-        .route("/api/recipes/import", post(import_recipes))
         .route("/api/plan", post(plan))
-        .route("/api/merchant/{operation}", post(merchant_action))
-        .route("/api/stats/{operation}", post(stats_action))
         .route("/api/trends", get(trends))
         .route("/api/market", get(market_cache))
         .route("/api/market/prices", post(market_prices))
@@ -153,7 +148,8 @@ pub(crate) fn router_with_cli(
         .route("/api/history", get(history))
         .route("/api/inventory.csv", get(export))
         .route("/api/shutdown", post(shutdown))
-        .fallback(get(asset))
+        .route_layer(middleware::from_fn(require_json))
+        .fallback(get(asset).fallback(|| async { StatusCode::NOT_FOUND }))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(port, local_only))
         .with_state(app)
@@ -173,6 +169,23 @@ async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Respon
     {
         return Failure(StatusCode::FORBIDDEN, "로컬 앱에서 요청해 주세요.".into()).into_response();
     }
+    let mut response = next.run(req).await;
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+    response
+}
+
+async fn require_json(req: Request, next: Next) -> Response {
     if req.method() == Method::POST
         && !req
             .headers()
@@ -192,20 +205,7 @@ async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Respon
         )
         .into_response();
     }
-    let mut response = next.run(req).await;
-    let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-        ),
-    );
-    response
+    next.run(req).await
 }
 
 async fn asset(uri: Uri) -> Response {
@@ -267,66 +267,12 @@ async fn weight(State(app): State<App>, Json(_): Json<Empty>) -> ApiResult {
 async fn recipe_list(State(app): State<App>) -> ApiResult {
     app.database(|db| recipes::read(db)).await.map(Json)
 }
-async fn save_recipe(State(app): State<App>, body: Body) -> ApiResult {
-    let recipe = payload(body)?;
-    app.database(move |db| recipes::save(db, &recipe))
-        .await
-        .map(Json)
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecipeId {
-    id: String,
-}
-async fn remove_recipe(State(app): State<App>, Json(item): Json<RecipeId>) -> ApiResult {
-    app.database(move |db| recipes::remove(db, &item.id))
-        .await
-        .map(Json)
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecipeTable {
-    text: String,
-    apply: bool,
-}
-async fn import_recipes(State(app): State<App>, Json(input): Json<RecipeTable>) -> ApiResult {
-    app.database(move |db| recipes::import(db, &input.text, input.apply))
-        .await
-        .map(Json)
-}
 async fn plan(State(app): State<App>, body: Body) -> ApiResult {
     let req: planner::Request = serde_json::from_value(payload(body)?)
-        .map_err(|_| Failure::invalid("목표 레시피, 수량, 시설 레벨과 슬롯을 확인하세요."))?;
+        .map_err(|_| Failure::invalid("제작 품목, 수량과 하위 레시피 선택을 확인하세요."))?;
     app.database(move |db| planner::calculate(db, &req))
         .await
         .map(Json)
-}
-
-async fn stats_action(
-    State(app): State<App>,
-    axum::extract::Path(operation): axum::extract::Path<String>,
-    body: Body,
-) -> ApiResult {
-    let task = match operation.as_str() {
-        "read" => stats::read,
-        "rate" => stats::rate,
-        "rate-history" => stats::rate_history,
-        "import" => stats::import,
-        "delta" => stats::delta,
-        "observe" => stats::observe,
-        "cancel" => stats::cancel,
-        _ => {
-            return Err(Failure(
-                StatusCode::NOT_FOUND,
-                "등록되지 않은 통계 작업입니다.".into(),
-            ))
-        }
-    };
-    let data = payload(body)?;
-    if !data.is_object() {
-        return Err(Failure::invalid("통계 요청은 JSON 객체로 입력하세요."));
-    }
-    app.database(move |db| task(db, &data)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -349,29 +295,6 @@ async fn trends(
     })
     .await
     .map(Json)
-}
-
-async fn merchant_action(
-    State(app): State<App>,
-    axum::extract::Path(operation): axum::extract::Path<String>,
-    body: Body,
-) -> ApiResult {
-    let data = payload(body)?;
-    let task = match operation.as_str() {
-        "read" => merchant::read,
-        "save" => merchant::save,
-        "remove" => merchant::remove,
-        "record" => merchant::record,
-        "import" => merchant::import,
-        "settings" => merchant::settings,
-        _ => {
-            return Err(Failure(
-                StatusCode::NOT_FOUND,
-                "등록되지 않은 작업입니다.".into(),
-            ))
-        }
-    };
-    app.database(move |db| task(db, &data)).await.map(Json)
 }
 
 async fn market_cache(State(app): State<App>) -> ApiResult {

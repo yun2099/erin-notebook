@@ -6,6 +6,7 @@ const reasons={
   insufficient_living_skill_level:'생활 스킬 레벨 부족',insufficient_decor_score:'장식 점수 부족',
   not_enough_ingredient:'재료 부족',ingredient_locked:'재료 잠김',insufficient_transfer_cost:'전송 비용 부족',
 };
+export const reasonText=reason=>Object.hasOwn(reasons,reason)?reasons[reason]:reason;
 const qty=value=>Number.isFinite(value)?n(value):'—';
 const rate=value=>Number.isFinite(value)?n(value)+'%':'미제공';
 const ingredients=(row,craft)=>{
@@ -15,10 +16,10 @@ const ingredients=(row,craft)=>{
 
 function recipeDetail(row,craft){
   const name=esc(row.DisplayName||'이름 미제공');
-  const variant=row.Variant?`<small>${esc(row.Variant)}</small>`:'';
+  const variant=row.Variant!=null?`<small>${esc(row.Variant)}</small>`:'';
   const amount=qty(craft?row.ProducedPerCraft:row.ProducedPerWork);
   const inputs=ingredients(row,craft),canMake=craft?row.Craftable:row.Alterable;
-  const reason=Object.hasOwn(reasons,row.Reason)?reasons[row.Reason]:row.Reason;
+  const reason=reasonText(row.Reason);
   const available=canMake===true?'가능':canMake===false?'불가':'미확인';
   return `<details class="recipe-detail">
     <summary><span class="tile">${itemArt(row.DisplayName)}</span>
@@ -37,7 +38,7 @@ export function paintMaster(cli,operation){
   const locked=!!(operation||cli.busy);
   const ready=cli.state==='connected'&&cli.master_ready;
   $('#masterSync').disabled=locked||!ready;
-  $('#masterSync').innerHTML=icon('sync')+(operation==='master'?'수집 중…':'마스터 데이터 1회 수집');
+  $('#masterSync').innerHTML=icon('sync')+(operation==='master'?'수집 중…':'공식 목록 수집');
   $('#masterCheck').disabled=locked;
   $('#masterCheck').hidden=!!ready;
   $('#masterState').textContent=ready?'이 PC의 모든 캐릭터가 수집 목록을 공유합니다.':
@@ -45,21 +46,21 @@ export function paintMaster(cli,operation){
     cli.message||'게임 접속과 공식 CLI 연결을 확인하세요.';
 }
 
-export function openMaster(collect,check,openBundle){
-  modal('마스터 데이터',`<div id="masterPanel">
+export function openMaster(collect,check,openBundle,onCollected){
+  modal('공식 목록',`<div id="masterPanel">
     <div class="master-actions"><span id="masterState"></span>
-      ${button('masterCheck','다시 확인','sync')}${button('masterSync','마스터 데이터 1회 수집','sync','primary')}</div>
+      ${button('masterCheck','다시 확인','sync')}${button('masterSync','공식 목록 수집','sync','primary')}</div>
     <div id="masterNotice" role="status">저장된 목록을 읽고 있습니다.</div>
     <div class="tabs">
       <button type="button" id="masterCraft">제작</button><button type="button" id="masterAlter">가공</button>
     </div>
     <div class="master-filters">
-      <label class="search">${icon('search')}<input type="search" aria-label="마스터 검색" id="masterSearch" placeholder="산출물·재료 검색"></label>
+      <label class="search">${icon('search')}<input type="search" aria-label="공식 목록 검색" id="masterSearch" placeholder="산출물·재료 검색"></label>
       <small id="masterTime"></small>
     </div>
     <p id="masterHint"></p>
     <div id="masterList"></div>
-    <p class="scope-info">전체 투입 재료와 1회 소요 시간은 레시피 관리에서 보완하세요. ${button('masterBundle','CLI 묶음 받기','download','plain')}</p>
+    <p class="scope-info">공식 CLI가 제공하는 제작·가공 목록을 이 기기에 저장합니다. ${button('masterBundle','CLI 묶음 받기','download','plain')}</p>
   </div>`);
   const root=$('#masterPanel'),notice=$('#masterNotice');
   let data,kind='craft',page=1,sequence=0;
@@ -99,6 +100,7 @@ export function openMaster(collect,check,openBundle){
     notice.textContent=sync?'공식 CLI에서 목록을 수집하고 있습니다.':'저장된 목록을 읽고 있습니다.';
     try{
       const response=sync?await collect():await api('master');
+      if(sync)onCollected?.();
       if(!root.isConnected||!dialog.open||current!==sequence)return;
       if(!Array.isArray(response?.craft?.items)||!Array.isArray(response?.alter?.items)){
         throw Error('제작·가공 목록의 형식을 확인할 수 없습니다.');

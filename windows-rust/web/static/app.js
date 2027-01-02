@@ -2,17 +2,17 @@ import {$,action,api,button,dialog,error,esc,field,icon,modal,run,state,toast} f
 import {openMaster,paintMaster} from './master.js';
 import {renderStock,resetFilters,syncDialog} from './stock.js';
 import {renderRecipes} from './recipes.js';
-import {renderStats} from './stats.js';
-import {renderSupply} from './supply.js';
+import {renderTrends} from './chart.js';
+import {renderMarket} from './market-page.js';
 import {setupUpdates} from './update.js';
 import {renderPlanner} from './planner.js';
 import {showWorks,checkBag,fillRealm} from './life.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
 let selectedRecipe=null;
-const page=()=>['#recipes','#planner','#supply','#stats'].includes(location.hash)?location.hash:'#stock';
-function showMaster(){
-  openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
+const page=()=>['#recipes','#planner','#market','#trends'].includes(location.hash)?location.hash:'#stock';
+function showMaster(onCollected){
+  openMaster(collectMaster,()=>requestCli('check'),bundleDialog,onCollected);
   paintStatus();
 }
 function openPlanner(id){
@@ -72,12 +72,15 @@ async function refresh(selected=state.id){
       document.title='에린 수첩 · '+link.textContent;
     }else link.removeAttribute('aria-current');
   }
-  if(section==='#stats'){
-    await renderStats();
+  if(section==='#trends'){
+    $('#app').innerHTML=`<section class="titlebar"><div><h1>재고·골드 추이</h1>
+      <div class="subtitle">저장된 동기화 기록으로 품목별 수량과 보유 골드의 변화를 확인하세요.</div>
+      </div></section><section id="trendPage"></section>`;
+    await renderTrends($('#trendPage'));
     return;
   }
-  if(section==='#supply'){
-    await renderSupply();
+  if(section==='#market'){
+    await renderMarket();
     return;
   }
   if(section==='#recipes'){
@@ -93,7 +96,7 @@ async function refresh(selected=state.id){
   renderStock(refresh);
   $('#sync').onclick=()=>requestCli('read');
   action('#openBundle',bundleDialog);
-  action('#masterHelp',showMaster);
+  action('#masterHelp',()=>showMaster());
   action('#showWorks',showWorks);
   action('#editTarget',()=>targetDialog(false));
   action('#newTarget',()=>targetDialog(true));
@@ -498,6 +501,9 @@ action('#shutdown',()=>{
 });
 function navigate(){
   if(stopped)return;
+  const alias={'#supply':'#market','#stats':'#trends'}[location.hash];
+  if(alias)history.replaceState(null,'',alias);
+  window.scrollTo(0,0);
   if(dialog.open)dialog.close();
   refresh().catch(e=>{$('#app').textContent='로컬 앱을 불러오지 못했습니다. '+e.message;});
 }

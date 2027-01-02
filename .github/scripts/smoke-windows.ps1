@@ -198,78 +198,42 @@ function Assert-WindowsReads($logFile, [string[]]$expected) {
 }
 
 function Test-RecipePlan($baseUrl, $post, $characterId) {
-    $header = '종류', '산출물', '산출량', '재료명', '재료량', '시설', '기본시간(초)', '레벨별단축(초)', '변형'
-    $recipe = '가공', '가상 주괴', '2', '가상 원목', '3', '가상 용광로', '120', '2:10|3:20', ''
-    $tsv = ($header -join "`t") + "`r`n" + ($recipe -join "`t")
-    $body = @{ text = $tsv; apply = $false } | ConvertTo-Json -Compress
-    $preview = Invoke-RestMethod @http @post -Uri "$baseUrl/api/recipes/import" -Body $body
-    if ($preview.recipes.Count -ne 1 -or $preview.recipes[0].name -cne '가상 주괴' -or
-        $preview.recipes[0].seconds -ne 120) {
-        throw 'Incorrect spreadsheet preview.'
+    $book = Invoke-RestMethod @http -Uri "$baseUrl/api/recipes"
+    $craft = @($book.recipes | Where-Object { $_.kind -ceq 'craft' })
+    $alter = @($book.recipes | Where-Object { $_.kind -ceq 'alter' })
+    if ($book.recipes.Count -ne 2 -or $craft.Count -ne 1 -or $alter.Count -ne 1 -or
+        !$craft[0].id -or $craft[0].name -cne '가상 탁자' -or $craft[0].yield_qty -ne 1 -or
+        $craft[0].inputs.Count -ne 1 -or $craft[0].inputs[0].name -cne '가상 목재' -or
+        $craft[0].inputs[0].qty -ne 2 -or $alter[0].name -cne '가상 목재' -or
+        $alter[0].inputs.Count -ne 0) {
+        throw 'Unexpected recipes from the official crafting and altering lists.'
     }
-    $before = Invoke-RestMethod @http -Uri "$baseUrl/api/recipes"
-    if (@($before.recipes | Where-Object { $_.name -ceq '가상 주괴' }).Count) {
-        throw 'The spreadsheet preview unexpectedly saved a recipe.'
-    }
-    $body = @{ text = $tsv; apply = $true } | ConvertTo-Json -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/recipes/import" -Body $body
-    $target = @($book.recipes | Where-Object { $_.name -ceq '가상 주괴' })
-    if ($target.Count -ne 1 -or !$target[0].id) { throw 'Missing imported recipe.' }
 
-    $plan = @{
-        recipe_id = $target[0].id
-        character_id = $characterId
-        levels = @{ '가상 용광로' = 2 }
-        qty = 5
-        slots = 2
-    }
-    foreach ($mode in 'serial', 'slots') {
-        $plan.mode = $mode
-        $body = $plan | ConvertTo-Json -Depth 4 -Compress
-        $result = Invoke-RestMethod @http @post -Uri "$baseUrl/api/plan" -Body $body
-        $elapsed = if ($mode -ceq 'serial') { 330 } else { 220 }
-        if ($result.steps.Count -ne 1 -or $result.steps[0].name -cne '가상 주괴' -or
-            $result.steps[0].batches -ne 3 -or $result.raw.Count -ne 0 -or
-            $result.work_sec -ne 330 -or $result.elapsed_sec -ne $elapsed) {
-            throw "Unexpected inventory deduction, level reduction, or $mode duration."
-        }
-    }
-    # Twenty batches consume 60 logs, of which 56 are already stored across three locations.
-    $plan.qty = 39
-    $body = $plan | ConvertTo-Json -Depth 4 -Compress
-    $shortage = Invoke-RestMethod @http @post -Uri "$baseUrl/api/plan" -Body $body
-    if ($shortage.raw.Count -ne 1 -or $shortage.raw[0].name -cne '가상 원목' -or
-        $shortage.raw[0].needed -ne 60 -or $shortage.raw[0].used -ne 56 -or $shortage.raw[0].missing -ne 4) {
-        throw 'Planner did not deduct the full stored stock.'
+    # The crafting response reports Owned=3, but this character has logs only.
+    # The altering entry cannot supply a full recipe, so all ten boards are missing.
+    $body = @{ recipe_id = $craft[0].id; character_id = $characterId; qty = 5 } | ConvertTo-Json -Compress
+    $plan = Invoke-RestMethod @http @post -Uri "$baseUrl/api/plan" -Body $body
+    if ($plan.steps.Count -ne 1 -or $plan.steps[0].name -cne '가상 탁자' -or
+        $plan.steps[0].batches -ne 5 -or $plan.steps[0].produced -ne 5 -or
+        $plan.steps[0].extra -ne 0 -or $plan.steps[0].success_rate -ne 90 -or
+        $plan.raw.Count -ne 1 -or $plan.raw[0].name -cne '가상 목재' -or
+        $plan.raw[0].needed -ne 10 -or $plan.raw[0].used -ne 0 -or $plan.raw[0].missing -ne 10) {
+        throw 'The plan must use saved stock and expand only official crafting recipes.'
     }
 }
 
-function Test-LocalStats($baseUrl, $post, $characterId, $itemId) {
-    foreach ($asset in 'stats.js', 'stats-forms.js', 'stats.css', 'chart.js', 'chart.css') {
+function Test-EmbeddedAssetsAndRoutes($baseUrl, $post) {
+    foreach ($asset in 'chart.js', 'chart.css', 'market-page.js', 'market.css', 'recipes.js', 'planner.js') {
         $response = Invoke-WebRequest @http -Uri "$baseUrl/static/$asset"
         if (!$response.RawContentLength) { throw "Missing embedded file $asset." }
     }
-    $trends = Invoke-RestMethod @http -Uri "$baseUrl/api/trends?character_id=$characterId&item_id=$itemId&days=7"
-    if ($trends.item.latest -ne 100 -or $trends.item.count -ne 1 -or $trends.gold.count -ne 0) {
-        throw 'Incorrect inventory series after the first manual snapshot.'
+    foreach ($asset in 'merchant.js', 'stats.js', 'stats-forms.js', 'stats.css', 'supply.js', 'supply.css') {
+        $response = Invoke-WebRequest @http -Uri "$baseUrl/static/$asset" -SkipHttpErrorCheck
+        if ($response.StatusCode -ne 404) { throw "Retired asset $asset is still available." }
     }
-    $rate = @{
-        character_id = $characterId; activity = '가상 채집'; item = '가상 철광석'; percent = 50
-    }
-    $body = $rate | ConvertTo-Json -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/rate" -Body $body
-    if ($book.summary[0].sample_count -ne 0) { throw 'Official rates must not generate samples.' }
-    $body = @{ character_id = $characterId; activity = $rate.activity; item = $rate.item
-        attempts = 10; quantity = 12; successes = 5 } | ConvertTo-Json -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/observe" -Body $body
-    $summary = $book.summary[0]
-    if ($summary.yield_per_attempt -ne 1.2 -or $summary.success_percent -ne 50 -or !$summary.within_ci) {
-        throw 'Unexpected yield, success rate or Wilson comparison.'
-    }
-    $body = @{ character_id = $characterId; observation_id = $book.observations[0].id } | ConvertTo-Json -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/cancel" -Body $body
-    if ($book.observations.Count -ne 0 -or $book.summary[0].percent -ne 50 -or $book.summary[0].attempts -ne 0) {
-        throw 'Cancellation must preserve the official rate and exclude the sample.'
+    foreach ($route in 'stats/read', 'merchant/read', 'recipes/save', 'recipes/remove', 'recipes/import') {
+        $response = Invoke-WebRequest @http @post -Uri "$baseUrl/api/$route" -Body '{}' -SkipHttpErrorCheck
+        if ($response.StatusCode -ne 404) { throw "Expected HTTP 404 for POST /api/$route." }
     }
 }
 
@@ -327,6 +291,14 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
         throw 'The crafting or processing list does not match the Windows fixture.'
     }
     Test-RecipePlan $baseUrl $post $sync.character_id
+    $query = "character_id=$($sync.character_id)&item_id=$($stock.rows[0].item_id)&days=30"
+    $trends = Invoke-RestMethod @http -Uri "$baseUrl/api/trends?$query"
+    if ($trends.item.count -ne 1 -or $trends.item.latest -ne 56 -or
+        $trends.item.points[0].run_id -ne $sync.run_id -or $trends.item.points[0].total -ne 56 -or
+        $trends.gold.count -ne 1 -or $trends.gold.latest -ne 76543 -or
+        $trends.gold.points[0].run_id -ne $sync.run_id) {
+        throw 'The inventory and gold series must retain the original CLI snapshot after planning.'
+    }
     Assert-WindowsReads $logFile ($names + $primary)
 
     $jobs = Invoke-RestMethod @http @post -Uri "$baseUrl/api/cli/works" -Body '{}'
@@ -364,35 +336,12 @@ function Test-WindowsFixture($baseUrl, $post, $logFile) {
     }
     Assert-WindowsReads $logFile ($names + $names + @('get_market_prices', 'get_market_price_detail'))
 
-    $need = @(@{ name = '가상 주괴'; qty = 5 })
-    $offer = @{
-        kind = 'trade'; name = '가상 주괴'; qty = 2; npc = '가상 상인'; period = 'daily'; limit = 3
-        inputs = @(@{ name = '가상 원목'; qty = 3 })
-    }
-    $payload = @{ character_id = $sync.character_id; offer = $offer; needs = $need } | ConvertTo-Json -Depth 6 -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/save" -Body $payload
-    $trade = $book.offers[0]
-    if (!$trade.possible -or $trade.materials[0].needed -ne 9 -or $trade.remaining -ne 3) {
-        throw 'Incorrect barter totals.'
-    }
-    $payload = @{ character_id = $sync.character_id; id = $trade.id; count = 1; needs = $need } | ConvertTo-Json -Depth 6 -Compress
-    $record = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/record" -Body $payload
-    if ($record.offers[0].remaining -ne 2 -or $record.offers[0].possible) {
-        throw 'Incorrect limits after recording a trade.'
-    }
-    $offer = @{ kind = 'shop'; name = '가상 주괴'; qty = 1; region = '마을'; period = 'unlimited'; price = 16000 }
-    $payload = @{ character_id = $sync.character_id; offer = $offer; needs = $need } | ConvertTo-Json -Depth 6 -Compress
-    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/merchant/save" -Body $payload
-    $shop = @($book.offers | Where-Object { $_.kind -ceq 'shop' })
-    if ($shop.Count -ne 1 -or $book.gold -ne 76543 -or $shop[0].cost -ne 80000 -or $shop[0].affordable) {
-        throw 'Incorrect gold affordability.'
-    }
     # Version checks can fail silently offline. Non-release inputs must never install.
     $update = Invoke-RestMethod -NoProxy -Uri "$baseUrl/api/update" -TimeoutSec 30
     if (!$update.supported -or !$update.current) { throw 'Missing Windows update capability.' }
     $bad = Invoke-WebRequest @http @post -Uri "$baseUrl/api/update/install" -Body '{"version":"not-a-version"}' -SkipHttpErrorCheck
     if ($bad.StatusCode -ne 422) { throw 'Unapproved update accepted.' }
-    Write-Host 'Merchant, Deka quotes, cache and updater guard smoke tests passed.'
+    Write-Host 'Deka quotes, cache and updater guard smoke tests passed.'
 }
 
 # The test directory contains only the executable when the application starts.
@@ -443,7 +392,11 @@ try {
         throw 'Unexpected inventory totals for examples/sync.json.'
     }
 
-    Test-LocalStats $baseUrl $post $sync.character_id ($ore[0].item_id)
+    Test-EmbeddedAssetsAndRoutes $baseUrl $post
+    $trends = Invoke-RestMethod @http -Uri "$baseUrl/api/trends?$query&item_id=$($ore[0].item_id)&days=7"
+    if ($trends.item.latest -ne 100 -or $trends.item.count -ne 1 -or $trends.gold.count -ne 0) {
+        throw 'Incorrect inventory series after the first manual snapshot.'
+    }
     Invoke-WebRequest @http -Uri "$baseUrl/api/inventory.csv?$query" -OutFile $csvFile
     $bytes = [System.IO.File]::ReadAllBytes($csvFile)
     if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xef -or $bytes[1] -ne 0xbb -or $bytes[2] -ne 0xbf) {
@@ -535,7 +488,7 @@ try {
         }
         Test-WindowsFixture $baseUrl $post $logFile
         Stop-PortableServer $app $baseUrl
-        Write-Host 'Windows CLI bundle, stock, gold, master data, planner and live status tests passed.'
+        Write-Host 'Windows CLI bundle, stock, gold, crafting plan, trends and live status tests passed.'
     }
 } finally {
     if ($null -ne $listener) { $listener.Stop() }

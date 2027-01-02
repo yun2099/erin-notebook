@@ -1,4 +1,4 @@
-/* Shared, entirely local chart for inventory detail and the statistics tab. */
+/* Local charts shared by the trends page and inventory details. */
 .tr-controls{padding:17px 22px;display:flex;align-items:center;flex-wrap:wrap;gap:14px}
 .tr-controls>label,.tr-controls legend{color:#52665b;font-size:13px;font-weight:650}
 #trendItem,#trendSearch{background:white;border:1px solid #d6dfd8;border-radius:9px;color:var(--ink);font-size:14px;padding:8px 12px;max-width:410px;min-width:0;flex:1;height:40px;text-overflow:ellipsis}

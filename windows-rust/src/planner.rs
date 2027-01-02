@@ -1,10 +1,13 @@
-//! One recipe per output, with all demand for an output joined before it
-//! consumes stock. Time estimates use finish-to-start dependencies between lots.
-use crate::{inventory, recipes};
+//! One official craft per output. Join demand before consuming stock and
+//! rounding each item's production up to a whole number of batches.
+use crate::{
+    inventory,
+    recipes::{self, Part, Recipe},
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use serde_json::{json, Number, Value};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
 
 #[cfg(test)]
 mod tests;
@@ -24,15 +27,6 @@ fn mul(a: Count, b: Count) -> Result<Count> {
         .ok_or_else(|| HUGE.into())
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-enum Mode {
-    #[default]
-    Serial,
-    Facility,
-    Slots,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
@@ -42,65 +36,32 @@ pub(crate) struct Request {
     qty: Count,
     character_id: Option<i64>,
     #[serde(default)]
-    mode: Mode,
-    slots: Option<usize>,
-    #[serde(default)]
-    shared_slots: bool,
-    #[serde(default)]
-    facility_slots: BTreeMap<String, usize>,
-    #[serde(default)]
-    levels: BTreeMap<String, u32>,
-    #[serde(default)]
     choices: BTreeMap<String, String>,
-}
-#[derive(Deserialize)]
-struct Recipe {
-    id: String,
-    name: String,
-    kind: String,
-    variant: String,
-    yield_qty: Count,
-    seconds: Option<Count>,
-    facility: String,
-    inputs: Vec<Part>,
-    levels: Vec<Reduction>,
-}
-#[derive(Deserialize, Serialize)]
-struct Part {
-    name: String,
-    qty: Count,
-}
-#[derive(Deserialize)]
-struct Reduction {
-    level: u32,
-    reduction_sec: Count,
 }
 
 #[derive(Serialize)]
 struct Step<'a> {
     id: &'a str,
     name: &'a str,
-    kind: &'a str,
     variant: &'a str,
-    facility: &'a str,
-    level: u32,
+    variant_type: &'static str,
+    stage: usize,
     needed: Count,
     used: Count,
     missing: Count,
     batches: Count,
     produced: Count,
     extra: Count,
-    unit_sec: Option<Count>,
-    work_sec: Option<Count>,
-    reduction_sec: Count,
     inputs: Vec<Part>,
-    stage: usize,
-    start_sec: Option<Count>,
-    end_sec: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    success_rate: Option<&'a Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    critical_success_rate: Option<&'a Number>,
 }
+
 type Graph<'a> = BTreeMap<&'a str, &'a Recipe>;
 
-// Iterative DFS avoids overflowing the stack for long pasted chains. Reverse
+// Iterative DFS avoids overflowing the stack for long recipe chains. Reverse
 // postorder ensures that every consumer has contributed its demand first.
 fn order<'a>(graph: &Graph<'a>, root: &'a str) -> Result<Vec<&'a str>> {
     let mut stack = vec![(root, false)];
@@ -139,172 +100,10 @@ fn order<'a>(graph: &Graph<'a>, root: &'a str) -> Result<Vec<&'a str>> {
     Ok(result)
 }
 
-// Place identical jobs on the first available slots. Find the last completion
-// time by counting capacity, so a billion batches never allocate a billion jobs.
-fn place(
-    free: &mut [Count],
-    ready: Count,
-    seconds: Count,
-    batches: Count,
-) -> Result<(Count, Count)> {
-    if seconds == 0 {
-        return Ok((ready, ready));
-    }
-    let start = free.iter().copied().min().unwrap_or(0).max(ready);
-    let capacity = |t: Count| {
-        free.iter()
-            .map(|s| t.saturating_sub(ready.max(*s)) / seconds)
-            .sum::<Count>()
-    };
-    let mut lo = add(start, seconds)?;
-    let mut hi = start
-        .saturating_add(seconds.saturating_mul(batches))
-        .min(MAX);
-    if capacity(hi) < batches {
-        return Err(HUGE.into());
-    }
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if capacity(mid) >= batches {
-            hi = mid
-        } else {
-            lo = mid + 1
-        }
-    }
-    let mut tied = batches - capacity(lo - 1);
-    for slot in free {
-        let begin = (*slot).max(ready);
-        let jobs = (lo - 1).saturating_sub(begin) / seconds;
-        let until = begin + jobs * seconds;
-        if tied > 0 && until + seconds == lo {
-            *slot = lo;
-            tied -= 1;
-        } else if jobs > 0 {
-            *slot = until;
-        }
-    }
-    Ok((start, lo))
-}
-
-struct Timing {
-    elapsed: Count,
-    windows: Vec<(Count, Count)>,
-}
-fn schedule(steps: &[Step<'_>], req: &Request, mode: Mode) -> Result<Timing> {
-    let mut queue = BTreeSet::new();
-    let mut index = HashMap::new();
-    let mut parents = vec![vec![]; steps.len()];
-    let mut pending = vec![0usize; steps.len()];
-    let mut ready = vec![0; steps.len()];
-    for (i, step) in steps.iter().enumerate() {
-        for part in &step.inputs {
-            if let Some(&child) = index.get(part.name.as_str()) {
-                let child: usize = child;
-                parents[child].push(i);
-                pending[i] += 1;
-            }
-        }
-        if pending[i] == 0 {
-            queue.insert((0, i));
-        }
-        index.insert(step.name, i);
-    }
-    let mut pools = BTreeMap::new();
-    let mut windows = vec![(0, 0); steps.len()];
-    let mut elapsed = 0;
-    while let Some((at, i)) = queue.pop_first() {
-        let step = &steps[i];
-        let (pool, slots) = match mode {
-            Mode::Serial => ("", 1),
-            Mode::Facility => (step.facility, 1),
-            Mode::Slots if req.shared_slots => ("", req.slots.unwrap_or(2)),
-            Mode::Slots => (
-                step.facility,
-                req.facility_slots
-                    .get(step.facility)
-                    .copied()
-                    .or(req.slots)
-                    .unwrap_or(2),
-            ),
-        };
-        let pool = pools.entry(pool).or_insert_with(|| vec![0; slots]);
-        let range = place(
-            pool,
-            at,
-            step.unit_sec.ok_or("시간 정보가 없습니다.")?,
-            step.batches,
-        )?;
-        windows[i] = range;
-        elapsed = elapsed.max(range.1);
-        for &parent in &parents[i] {
-            ready[parent] = ready[parent].max(range.1);
-            pending[parent] -= 1;
-            if pending[parent] == 0 {
-                queue.insert((ready[parent], parent));
-            }
-        }
-    }
-    Ok(Timing { elapsed, windows })
-}
-
-pub(crate) fn calculate(db: &Connection, req: &Request) -> Result<Value> {
-    let mut catalog = recipes::read(db)?;
-    let all: Vec<Recipe> = serde_json::from_value(catalog["recipes"].take())
-        .map_err(|_| "저장된 레시피 형식을 확인하세요.")?;
-    let stock = match req.character_id {
-        Some(cid) => inventory::inventory(db, cid, None)?,
-        None => Value::Null,
-    };
-    solve(req, &all, &stock)
-}
-
-fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
-    if !(1..=1_000_000_000_000).contains(&req.qty) {
-        return Err("목표 수량은 1 이상 1조 이하의 정수로 입력하세요.".into());
-    }
-    if req.levels.values().any(|n| !(1..=100).contains(n))
-        || req
-            .slots
-            .iter()
-            .chain(req.facility_slots.values())
-            .any(|n| !(1..=64).contains(n))
-    {
-        return Err("시설 레벨은 1~100, 슬롯은 1~64 범위에서 선택하세요.".into());
-    }
-    let by_id: HashMap<_, _> = all.iter().map(|v| (v.id.as_str(), v)).collect();
-    let mut graph = Graph::new();
-    let mut ambiguous = BTreeSet::new();
-    for recipe in all {
-        if let Some(prev) = graph.get(recipe.name.as_str()) {
-            ambiguous.insert(recipe.name.as_str());
-            if !prev.inputs.is_empty() || recipe.inputs.is_empty() {
-                continue;
-            }
-        }
-        graph.insert(&recipe.name, recipe);
-    }
-    for (name, id) in &req.choices {
-        let choice = by_id
-            .get(id.as_str())
-            .filter(|r| r.name == *name)
-            .ok_or("선택한 하위 레시피가 변경되었습니다. 다시 선택하세요.")?;
-        graph.insert(&choice.name, choice);
-    }
-    // Comparing a shortage accounts for the target stock in the main plan.
-    // Its components still consume on-hand inventory in this alternative.
-    let target = match (&req.name, req.recipe_id.is_empty()) {
-        (None, false) => by_id
-            .get(req.recipe_id.as_str())
-            .copied()
-            .ok_or("목표 레시피가 없습니다. 목록을 새로 불러오세요.")?,
-        (Some(name), true) => graph
-            .get(name.as_str())
-            .copied()
-            .ok_or("이 재료로 등록된 가공·제작 레시피가 없습니다.")?,
-        _ => return Err("목표 레시피 또는 부족 재료 하나를 선택하세요.".into()),
-    };
-    graph.insert(&target.name, target);
-    let mut warnings = vec![];
+fn stock_by_name<'a>(
+    stock: &'a Value,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<&'a str, Count>> {
     let mut owned = BTreeMap::<&str, Count>::new();
     if let Some(rows) = stock["rows"].as_array() {
         let mut same_name = false;
@@ -329,19 +128,66 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
     } else {
         warnings.push("선택한 캐릭터가 없어 보유량을 0으로 계산했습니다.".into());
     }
+    Ok(owned)
+}
 
-    if req.name.is_some() {
-        owned.remove(target.name.as_str());
+pub(crate) fn calculate(db: &Connection, req: &Request) -> Result<Value> {
+    if !(1..=1_000_000_000_000).contains(&req.qty) {
+        return Err("목표 수량은 1 이상 1조 이하의 정수로 입력하세요.".into());
     }
+    let crafts = recipes::load(db, true)?;
+    let by_id: HashMap<_, _> = crafts.iter().map(|v| (v.id.as_str(), v)).collect();
+    let mut graph = Graph::new();
+    let mut automatic = BTreeSet::new();
+    for recipe in &crafts {
+        let name = recipe.name.as_str();
+        if let Entry::Vacant(entry) = graph.entry(name) {
+            entry.insert(recipe);
+        } else {
+            automatic.insert(name);
+        }
+    }
+    for (name, id) in &req.choices {
+        let choice = by_id
+            .get(id.as_str())
+            .filter(|r| r.name == *name)
+            .ok_or("선택한 하위 레시피가 변경되었습니다. 다시 선택하세요.")?;
+        graph.insert(&choice.name, choice);
+        automatic.remove(name.as_str());
+    }
+    let target = match (&req.name, req.recipe_id.is_empty()) {
+        (None, false) => {
+            let recipe = by_id
+                .get(req.recipe_id.as_str())
+                .copied()
+                .ok_or("목표 품목의 공식 제작 레시피가 없습니다. 목록을 새로 불러오세요.")?;
+            graph.insert(&recipe.name, recipe);
+            automatic.remove(recipe.name.as_str());
+            recipe
+        }
+        (Some(name), true) => graph
+            .get(name.as_str())
+            .copied()
+            .ok_or("이 품목의 공식 제작 레시피가 없습니다.")?,
+        _ => return Err("목표 제작 레시피 또는 품목명 하나를 선택하세요.".into()),
+    };
+
+    let stock = match req.character_id {
+        Some(cid) => inventory::inventory(db, cid, None)?,
+        None => Value::Null,
+    };
+    let mut warnings = vec![];
+    let owned = stock_by_name(&stock, &mut warnings)?;
+    let target_used = owned
+        .get(target.name.as_str())
+        .copied()
+        .unwrap_or(0)
+        .min(req.qty);
     let mut demand = BTreeMap::from([(target.name.as_str(), req.qty)]);
     let mut steps = vec![];
     let mut raw = vec![];
-    let mut blocked = vec![];
     let mut used_stock = vec![];
-    let mut unknown = vec![];
-    let mut work = 0;
-    let mut unassigned = false;
-    let names = if owned.get(target.name.as_str()).copied().unwrap_or(0) >= req.qty {
+    let names = if target_used == req.qty {
         vec![target.name.as_str()]
     } else {
         order(&graph, &target.name)?
@@ -365,16 +211,13 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
             raw.push(summary);
             continue;
         };
-        if ambiguous.contains(name) && name != target.name && !req.choices.contains_key(name) {
+        if automatic.contains(name) {
             warnings.push(format!(
-                "{name}의 여러 레시피 중 하나를 자동 선택했습니다. 하위 레시피를 확인하세요."
+                "{name}에 여러 제작법이 있어 첫 번째 변형을 자동 선택했습니다."
             ));
         }
         if recipe.inputs.is_empty() {
-            blocked.push(summary);
-        }
-        if recipe.yield_qty == 0 {
-            return Err(format!("{name}의 산출량이 0입니다."));
+            warnings.push(format!("{name}의 공식 투입 재료 목록이 비어 있습니다."));
         }
         let batches = missing.div_ceil(recipe.yield_qty);
         let produced = mul(batches, recipe.yield_qty)?;
@@ -388,52 +231,21 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
                 qty,
             });
         }
-        let facility = if recipe.facility.is_empty() {
-            unassigned = true;
-            "미지정"
-        } else {
-            &recipe.facility
-        };
-        let level = req.levels.get(facility).copied().unwrap_or(1);
-        let reduction_sec = recipe
-            .levels
-            .iter()
-            .filter(|r| r.level <= level)
-            .max_by_key(|r| r.level)
-            .map_or(0, |r| r.reduction_sec);
-        let unit_sec = recipe
-            .seconds
-            .map(|n| {
-                n.checked_sub(reduction_sec)
-                    .ok_or("단축 시간이 기본 시간보다 큽니다.")
-            })
-            .transpose()?;
-        let work_sec = unit_sec.map(|n| mul(n, batches)).transpose()?;
-        if let Some(sec) = work_sec {
-            work = add(work, sec)?;
-        } else {
-            unknown.push(name);
-        }
         steps.push(Step {
             id: &recipe.id,
             name,
-            kind: &recipe.kind,
             variant: &recipe.variant,
-            facility,
-            level,
+            variant_type: recipe.variant_type,
+            stage: 0,
             needed,
             used,
             missing,
             batches,
             produced,
             extra: produced - missing,
-            unit_sec,
-            work_sec,
-            reduction_sec,
             inputs,
-            stage: 0,
-            start_sec: None,
-            end_sec: None,
+            success_rate: recipe.success_rate.as_ref(),
+            critical_success_rate: recipe.critical_success_rate.as_ref(),
         });
     }
     steps.reverse();
@@ -450,41 +262,8 @@ fn solve(req: &Request, all: &[Recipe], stock: &Value) -> Result<Value> {
     }
     steps.sort_by_key(|step| step.stage);
     raw.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    if unassigned {
-        warnings.push("시설을 지정하지 않은 작업은 같은 ‘미지정’ 시설에서 처리합니다.".into());
-    }
-    if !blocked.is_empty() {
-        warnings.push("전체 투입 재료가 없는 레시피 아래는 계산하지 않았습니다. 부족분을 확정하려면 레시피를 보완하세요.".into());
-    }
-    if !unknown.is_empty() {
-        warnings.push(format!(
-            "1회 시간이 미입력된 항목이 있습니다. {}",
-            unknown.join(", ")
-        ));
-    }
-    let complete = unknown.is_empty() && blocked.is_empty();
-    let mut times = json!({"serial":null,"facility":null,"slots":null});
-    let mut elapsed = None;
-    if complete {
-        for (mode, key) in [
-            (Mode::Serial, "serial"),
-            (Mode::Facility, "facility"),
-            (Mode::Slots, "slots"),
-        ] {
-            let result = schedule(&steps, req, mode)?;
-            times[key] = result.elapsed.into();
-            if mode == req.mode {
-                elapsed = Some(result.elapsed);
-                for (step, (start, end)) in steps.iter_mut().zip(result.windows) {
-                    step.start_sec = Some(start);
-                    step.end_sec = Some(end);
-                }
-            }
-        }
-    }
-    Ok(
-        json!({"target":target.name,"qty":req.qty,"mode":req.mode,"used":owned.get(target.name.as_str()).copied().unwrap_or_default().min(req.qty),
-        "steps":steps,"raw":raw,"blocked":blocked,"used_stock":used_stock,"warnings":warnings,
-        "elapsed_sec":elapsed,"work_sec":complete.then_some(work),"known_work_sec":work,"times":times}),
-    )
+    Ok(json!({
+        "target": target.name, "qty": req.qty, "used": target_used,
+        "steps": steps, "raw": raw, "used_stock": used_stock, "warnings": warnings
+    }))
 }
