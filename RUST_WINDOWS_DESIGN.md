@@ -1,4 +1,4 @@
-# 에린 수첩 v0.6.0 · Windows Rust 설계와 구현 범위
+# 에린 수첩 v0.6.1 · Windows Rust 설계와 구현 범위
 
 대상 Windows 10/11 x64 · 배포물 `erin-notebook.exe`
 
@@ -13,6 +13,12 @@ Rust 앱은 공식 CLI의 읽기 전용 명령으로 재고·골드 이력, 공�
 | `#planner` 제작 계산기 | 공식 제작 항목과 저장 재고로 부족 수량과 단계별 횟수 계산 |
 | `#market` 거래소 시세 | 공식 CLI의 목록·가격대 조회와 `market_cache`. 기존 `#supply` 링크도 연결 |
 | `#trends` 재고·골드 추이 | 정상 스냅샷으로 그리는 오프라인 SVG 그래프. 기존 `#stats` 링크도 연결 |
+
+### v0.6.1 다크 컴패니언 UI와 로컬 아이콘
+
+브라우저는 자체 제작한 로고와 RPG 기본 아이콘 25종 이상을 사용한다. 실행 파일과 공개 저장소에 게임 원본 이미지를 포함하지 않는다. 사용자 이미지는 SQLite에 저장하지 않으며 웹 자산과 별도로 읽는다.
+
+CLI 연결 상태 배지의 **내 PC 아이콘**에서 경로를 확인한다. 기본 `%LOCALAPPDATA%\ErinNotebook\icons\` 또는 포터블 `data\icons\` 바로 아래에 `철광석.png`처럼 품목명으로 저장한다. 앱 시작 시와 **아이콘 다시 읽기**를 누를 때 목록을 갱신한다. 목록에 없는 품목과 이미지 표시가 실패한 품목은 기본 SVG를 사용한다.
 
 ## 1. Windows 명세와 확인 범위
 
@@ -116,6 +122,8 @@ flowchart LR
 
 | API | 용도 |
 |---|---|
+| `GET /api/icons` | 로컬 아이콘 폴더의 절대 경로 `dir`과 검증된 품목명 `items`를 반환한다. 폴더가 없으면 빈 목록을 반환한다. |
+| `GET /api/icons/file?name=철광석` | 512 KiB 이하의 일반 파일만 PNG → WebP → JPG → JPEG 순으로 확인한다. 링크와 경로 구분자를 거부하고 확장자와 매직 바이트가 일치해야 한다. 유효한 파일이 없으면 404를 반환한다. |
 | `GET /api/cli/status` · `POST /api/cli/check` | 캐시 상태 확인 및 `{}`로 즉시 재확인. `inventory_ready`, `profile_required`, `master_ready`, `works_ready`, `realm_ready`, `weight_ready`, `market_ready`, `market_detail_ready` 포함 |
 | `GET /api/cli/capabilities` | 현재 연결된 공식 CLI의 원본 명세. **명세 파일 받기**에서 `cli-capabilities.json`으로 저장 |
 | `GET /api/cli/overview` | 명세 버전 `revision`, 주제별 `groups`와 명령 ID·이름, 제외 수 `skipped_count` |
@@ -204,7 +212,7 @@ flowchart LR
 |---|---|
 | `GET /api/update` | 앱 시작 시 확인한 `current`, `supported`, `available`과 Windows에서의 확인 성공 여부 `checked`를 반환한다. 새 버전이 있으면 `version`을 제공한다. |
 | `POST /api/update/check` | `{}`로 공개 GitHub Releases를 다시 확인한다. 오프라인일 때도 로컬 앱을 계속 실행한다. |
-| `POST /api/update/install` | 예시 `{"version":"v0.6.1"}`. 실제 확인된 후보와 현재 공개 후보가 모두 일치할 때만 교체한다. 성공하면 `{"status":"restarting"}`을 반환한다. |
+| `POST /api/update/install` | v0.6.0에서 갱신할 때의 요청 예시 `{"version":"v0.6.1"}`. 실제 확인된 후보와 현재 공개 후보가 모두 일치할 때만 교체한다. 성공하면 `{"status":"restarting"}`을 반환한다. |
 
 1. Windows에서만 `yun2099/erin-notebook`의 공개 릴리스를 HTTPS로 확인한다. 현재보다 높은 정식 `vX.Y.Z` 태그만 허용한다. 브라우저는 설치할 경로나 URL을 지정할 수 없다. 설치 버튼을 누르기 전에는 실행 파일을 내려받지 않는다.
 2. 릴리스의 `erin-notebook.exe.sha256`과 `erin-notebook.exe`를 받는다. 크기와 SHA-256을 검증하고 제공된 GitHub 자산 해시와도 대조한다. 실행 파일 옆의 임시 파일에 저장한 뒤 다시 해시를 확인한다. 체크섬은 동일 릴리스의 파일 일치 여부를 확인하는 용도다.
@@ -213,7 +221,7 @@ flowchart LR
 
 ## 3. SQLite ERD
 
-v0.6.0은 [기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개와 [골드 이력](windows-rust/migrations/003_gold.sql), [공식 목록](windows-rust/src/master.rs), [시세 캐시](windows-rust/src/cli/market/cache.rs) 3개를 사용한다. [서버 초기화](windows-rust/src/server.rs)는 이 10개 테이블만 관리한다.
+v0.6.1은 [기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개와 [골드 이력](windows-rust/migrations/003_gold.sql), [공식 목록](windows-rust/src/master.rs), [시세 캐시](windows-rust/src/cli/market/cache.rs) 3개를 사용한다. [서버 초기화](windows-rust/src/server.rs)는 이 10개 테이블만 관리한다.
 
 ~~~mermaid
 erDiagram
@@ -282,6 +290,7 @@ windows-rust/
   src/
     main.rs · server.rs     시작, 포트, 브라우저, 실행 잠금, 종료
     lib.rs · http.rs         앱 서비스와 Axum 라우팅
+    icons.rs                 로컬 아이콘 폴더 조회와 이미지 검증
     cli.rs · cli/             공식 CLI 자동 연결, 명령 캐시, 묶음 생성과 재고 검증
     connector.rs             구버전 MCP 호환 API
     inventory.rs · inventory/  검증, 트랜잭션 및 시점별 재고 조회

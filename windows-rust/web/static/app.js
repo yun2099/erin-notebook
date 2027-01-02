@@ -7,6 +7,7 @@ import {renderMarket} from './market-page.js';
 import {setupUpdates} from './update.js';
 import {renderPlanner} from './planner.js';
 import {showWorks,checkBag,fillRealm} from './life.js';
+import {setItemIcons} from './items.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
 let selectedRecipe=null;
@@ -69,7 +70,7 @@ async function refresh(selected=state.id){
   for(const link of document.querySelectorAll('nav a')){
     if(link.hash===section){
       link.setAttribute('aria-current','page');
-      document.title='에린 수첩 · '+link.textContent;
+      document.title='에린 수첩 · '+link.textContent.trim();
     }else link.removeAttribute('aria-current');
   }
   if(section==='#trends'){
@@ -255,6 +256,31 @@ async function collectMaster(){
 function connectionDetails(){showCli(false);}
 function bundleDialog(){showCli(true);}
 
+let iconDir='',iconStatus='',readingIcons=false;
+function showIconStatus(){
+  if(!$('#iconDir'))return;
+  $('#iconDir').textContent=iconDir||(readingIcons?'폴더 확인 중…':'폴더 경로를 확인할 수 없습니다.');
+  $('#iconStatus').textContent=readingIcons?'아이콘 읽는 중…':iconStatus;
+  $('#reloadIcons').disabled=readingIcons;
+}
+
+async function readIcons(){
+  if(readingIcons)return;
+  readingIcons=true;
+  showIconStatus();
+  try{
+    const {dir,items}=await api('icons');
+    iconDir=dir;
+    setItemIcons(items);
+    iconStatus=items.length?`아이콘 ${items.length}종 확인`:'등록된 아이콘 없음';
+  }catch{
+    iconStatus='아이콘 목록을 읽지 못했습니다. 다시 시도해 주세요.';
+  }finally{
+    readingIcons=false;
+    showIconStatus();
+  }
+}
+
 function showCli(bundle){
   modal(bundle?'CLI 묶음 받기':'공식 CLI 자동 연결',`<div id="cliPanel">
     <div class="cli-summary" id="cliSummary"><b id="cliName"></b>${button('checkAgain','다시 확인','sync')}</div>
@@ -271,13 +297,22 @@ function showCli(bundle){
         <p>명세에 계정이나 캐릭터 정보가 포함될 수 있습니다. 공유 전에 개인 정보를 확인하세요.</p>
         <div class="actions">${button('viewCap','명령 명세 보기','sheet')}${button('saveCap','명세 파일 받기','download')}</div>
       </div>
-      <pre id="capData" tabindex="0" aria-label="지원 명령 원본" hidden></pre>`}
+      <pre id="capData" tabindex="0" aria-label="지원 명령 원본" hidden></pre>
+      <section class="local-icons" aria-labelledby="iconHeading">
+        <h3 id="iconHeading">내 PC 아이콘</h3>
+        <p>직접 준비한 이미지를 <code>&lt;아이템명&gt;.png</code> 형식으로 넣어 주세요. 아래 폴더가 없으면 새로 만들어 주세요.</p>
+        <code id="iconDir"></code>
+        <p class="icon-formats">파일당 최대 512 KiB · .png → .webp → .jpg → .jpeg 순으로 표시</p>
+        <div class="actions">${button('reloadIcons','아이콘 다시 읽기','sync')}<span id="iconStatus" role="status"></span></div>
+      </section>`}
   </div>`);
   $('#checkAgain').onclick=()=>requestCli('check');
   if(!bundle){
     action('#bundleDetails',bundleDialog);
     action('#viewCap',()=>capabilities(false));
     action('#saveCap',()=>capabilities(true));
+    action('#reloadIcons',readIcons);
+    showIconStatus();
   }
   paintStatus();
 }
@@ -474,6 +509,7 @@ async function requestCli(kind,entered=null,form=null){
 const statusPoll=setInterval(()=>{
   if(!stopped&&!operation&&!statusPending&&!document.hidden)readStatus();
 },4000);
+readIcons();
 readStatus();
 action('#connection',connectionDetails);
 action('#shutdown',()=>{

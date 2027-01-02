@@ -2,36 +2,47 @@
 .rc-table{table-layout:fixed;white-space:normal}
 .rc-table th:first-child{width:25%}
 .rc-table th:nth-child(3){width:20%}
-.rc-table th:nth-child(4){width:15%}
-.rc-table th:last-child{width:126px}
+.rc-table th:nth-child(4){width:14%}
+.rc-table th:last-child{width:118px}
 .rc-table :is(th,td):last-child{text-align:center}
-.rc-table [data-plan]{color:var(--green);min-height:36px;padding:7px 10px;font-size:13px;gap:4px}
-.rc-table td{padding-block:14px}
-.rc-table td>small{display:block;color:var(--muted);margin-top:3px}
-.rc-table .item small{margin-top:3px}
-.rc-inputs{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px}
-.rc-inputs span{min-width:0}
-.rc-inputs small{color:var(--muted)}
-.rc-inputs>small{width:100%}
-.rc-empty{display:grid;justify-items:center;align-content:center;gap:8px;min-height:220px;color:var(--muted);font-size:14px;padding:25px;text-align:center;border-top:1px solid var(--line)}
-.rc-empty svg{color:var(--green);margin-bottom:5px}
-.rc-empty b{font-size:16px;color:var(--ink)}
-.rc-tip{display:flex;align-items:baseline;gap:8px;font-size:13px}
-.rc-tip svg{align-self:flex-start;margin-top:4px}
+.rc-table [data-plan]{
+  color:var(--green);background:var(--mint);border-color:rgba(52,211,153,.28);
+  min-height:32px;padding:5px 10px;font-size:12.5px;gap:4px;
+}
+.rc-table [data-plan]:enabled:hover{background:rgba(52,211,153,.22);border-color:rgba(52,211,153,.55)}
+.rc-table td{padding-block:11px}
+.rc-table td>small{display:block;color:var(--muted);margin-top:3px;font-size:12px}
+.rc-table .item small{margin-top:2px}
+.rc-inputs{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.rc-inputs span{
+  min-width:0;display:inline-flex;align-items:center;gap:4px;
+  padding:3px 9px;border-radius:7px;font-size:12.5px;color:var(--ink);
+  background:rgba(255,255,255,.045);border:1px solid var(--line);
+}
+.rc-inputs small{color:var(--muted);font-size:11.5px}
+.rc-inputs>small{width:100%;margin-bottom:2px}
+.rc-empty{
+  display:grid;justify-items:center;align-content:center;gap:8px;min-height:200px;
+  color:var(--muted);font-size:13.5px;padding:24px;text-align:center;border-top:1px solid var(--line);
+}
+.rc-empty svg{color:var(--green);margin-bottom:4px}
+.rc-empty b{font-size:15.5px;color:var(--ink)}
+.rc-tip{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);margin-top:12px}
+.rc-tip svg{color:var(--green);flex-shrink:0}
 @media(max-width:990px){
- .rc-table th,.rc-table td{padding-inline:10px}
- .rc-table th:last-child{width:104px}
+  .rc-table th,.rc-table td{padding-inline:10px}
+  .rc-table th:last-child{width:100px}
 }
 @media(max-width:760px){
- #recipePage .filters,#recipePage .search input{width:100%}
- #recipePage .search{flex:1;min-width:120px}
- .rc-table,.rc-table tbody{display:block}
- .rc-table thead{display:none}
- .rc-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:16px 17px;gap:10px}
- .rc-table td,.rc-table td:first-child,.rc-table td:last-child{display:block;padding:0;height:auto;font-size:13px;min-width:0}
- .rc-table td:last-child{grid-row:1;grid-column:2}
- .rc-table td[data-label]{grid-column:1/-1;display:grid;grid-template-columns:66px minmax(0,1fr);align-items:baseline}
- .rc-table td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px}
- .rc-table td[data-label]>*{grid-column:2;justify-self:start}
- .rc-table .item{gap:10px;font-size:15px}
+  #recipePage .filters,#recipePage .search input{width:100%}
+  #recipePage .search{flex:1;min-width:120px}
+  .rc-table,.rc-table tbody{display:block}
+  .rc-table thead{display:none}
+  .rc-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:14px 16px;gap:10px}
+  .rc-table td,.rc-table td:first-child,.rc-table td:last-child{display:block;padding:0;height:auto;font-size:13px;min-width:0}
+  .rc-table td:last-child{grid-row:1;grid-column:2}
+  .rc-table td[data-label]{grid-column:1/-1;display:grid;grid-template-columns:66px minmax(0,1fr);align-items:baseline}
+  .rc-table td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px}
+  .rc-table td[data-label]>*{grid-column:2;justify-self:start}
+  .rc-table .item{gap:10px;font-size:14.5px}
 }

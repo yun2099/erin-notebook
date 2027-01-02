@@ -4,7 +4,7 @@ import {$,api,esc,icon,keys,n,places,simpleTable,state} from './ui.js';
 // null breaks the line instead of implying an observation of zero.
 const itemKeys=['subtotal',...keys];
 const labels={subtotal:'총합/소계',...places,amount:'보유 골드'};
-const colors={subtotal:'#14654b',bag:'#366fc4',personal:'#8c55b7',shared:'#c25b32',amount:'#ad6b06'};
+const colors={subtotal:'#34d399',bag:'#60a5fa',personal:'#c084fc',shared:'#fb923c',amount:'#f4c152'};
 const stamp=new Intl.DateTimeFormat('ko-KR',{
   year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
 });
@@ -57,7 +57,7 @@ function plot(root,points,visible,title){
       if(value==null){moves=true;continue;}
       const cy=y(value);
       path+=`${moves?'M':'L'}${x(i)} ${cy}`;
-      if(last<70||moves||i===last)markers+=`<circle cx="${x(i)}%" cy="${cy}%" r="${last?3:5}" fill="${colors[key]}" stroke="white" stroke-width="1.3"/>`;
+      if(last<70||moves||i===last)markers+=`<circle cx="${x(i)}%" cy="${cy}%" r="${last?3:5}" fill="${colors[key]}" stroke="#141923" stroke-width="1.4"/>`;
       moves=false;
     }
     return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
@@ -76,7 +76,7 @@ function plot(root,points,visible,title){
         <svg class="tr-graph" width="100%" height="100%" tabindex="0" role="slider" aria-label="${esc(title)} · 좌우 방향키로 시점 이동"
           aria-valuemin="1" aria-valuemax="${points.length}" aria-valuenow="${points.length}" aria-orientation="horizontal">
           <rect width="100%" height="100%" fill="transparent" class="tr-hit"/>
-          ${grid.map(i=>`<line x1="0" x2="100%" y1="${i*25}%" y2="${i*25}%" stroke="#e0e7e2" stroke-dasharray="${i===4?'none':'3 4'}"/>`).join('')}
+          ${grid.map(i=>`<line x1="0" x2="100%" y1="${i*25}%" y2="${i*25}%" stroke="rgba(255,255,255,0.08)" stroke-dasharray="${i===4?'none':'3 4'}"/>`).join('')}
           ${[...visible].reverse().map(curve).join('')}
           <g class="tr-cursor"></g>
         </svg>
@@ -100,8 +100,8 @@ function plot(root,points,visible,title){
     }
     svg.setAttribute('aria-valuenow',String(i+1));
     svg.setAttribute('aria-valuetext',[stamp.textContent,...badges.map(b=>b.textContent)].join(', '));
-    cursor.innerHTML=`<line x1="${x(i)}%" x2="${x(i)}%" y1="0" y2="100%" stroke="#879b90" stroke-dasharray="3 3"/>
-      ${visible.filter(k=>point[k]!=null).reverse().map(k=>`<circle cx="${x(i)}%" cy="${y(point[k])}%" r="5" fill="white" stroke="${colors[k]}" stroke-width="2.5"/>`).join('')}`;
+    cursor.innerHTML=`<line x1="${x(i)}%" x2="${x(i)}%" y1="0" y2="100%" stroke="#64748b" stroke-dasharray="3 3"/>
+      ${visible.filter(k=>point[k]!=null).reverse().map(k=>`<circle cx="${x(i)}%" cy="${y(point[k])}%" r="5" fill="#0f131b" stroke="${colors[k]}" stroke-width="2.5"/>`).join('')}`;
   }
   svg.onpointermove=svg.onpointerdown=e=>{
     const rect=svg.getBoundingClientRect();

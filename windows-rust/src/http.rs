@@ -1,12 +1,15 @@
 //! One loopback API for the official CLI, the browser and optional imports.
 use crate::{
     cli::{market, BundleSelection, Engine, Profile},
-    connector, exchange, inventory, master, planner, recipes,
+    connector, exchange, icons, inventory, master, planner, recipes,
     server::connect,
     update,
 };
 use axum::{
-    extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        DefaultBodyLimit, Query, Request, State,
+    },
     http::{header, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -118,6 +121,8 @@ pub(crate) fn router_with_cli(
     };
     Router::new()
         .route("/api/session", get(session))
+        .route("/api/icons", get(icon_list))
+        .route("/api/icons/file", get(icon_file))
         .route("/api/cli/status", get(cli_status))
         .route("/api/cli/check", post(cli_check))
         .route("/api/cli/capabilities", get(cli_capabilities))
@@ -225,6 +230,35 @@ async fn asset(uri: Uri) -> Response {
         Some(file) => ([(header::CONTENT_TYPE, mime)], file.data.into_owned()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+async fn icon_list(State(app): State<App>) -> ApiResult {
+    let dir = std::path::absolute(app.path.with_file_name("icons"))
+        .map_err(|_| Failure::internal("아이콘 폴더 경로를 확인할 수 없습니다."))?;
+    tokio::task::spawn_blocking(move || {
+        let items = icons::list(&dir);
+        Json(json!({"dir":dir.to_string_lossy(), "items":items}))
+    })
+    .await
+    .map_err(|_| Failure::internal("아이콘 목록을 읽지 못했습니다."))
+}
+
+#[derive(Deserialize)]
+struct IconQuery {
+    name: String,
+}
+
+async fn icon_file(
+    State(app): State<App>,
+    query: Result<Query<IconQuery>, QueryRejection>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let Query(query) = query.map_err(|_| StatusCode::NOT_FOUND)?;
+    let dir = app.path.with_file_name("icons");
+    let (mime, bytes) = tokio::task::spawn_blocking(move || icons::get(&dir, &query.name))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, mime)], bytes))
 }
 
 async fn session(State(app): State<App>) -> ApiResult {

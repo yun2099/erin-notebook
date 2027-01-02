@@ -3,6 +3,7 @@ mod cli;
 mod connector;
 pub mod exchange;
 pub mod http;
+mod icons;
 pub mod inventory;
 mod master;
 mod update;

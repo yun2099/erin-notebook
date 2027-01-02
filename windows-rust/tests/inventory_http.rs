@@ -8,6 +8,7 @@ use axum::{
 use erin_notebook::{http::router, initialize_database, inventory};
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::fs;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tower::ServiceExt;
@@ -48,6 +49,124 @@ async fn ok(app: &Router, req: Request<Body>) -> Value {
     let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
     serde_json::from_slice(&bytes).unwrap()
+}
+
+// Synthetic file headers only. No image assets are bundled into the test.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+#[tokio::test]
+async fn icons_rescan_local_files_and_serve_one_preferred_format_per_item() {
+    let (dir, api, _) = app();
+    let icons = dir.path().join("icons");
+    let empty = json!({"dir": icons, "items": []});
+    let url = "/api/icons/file?name=%EC%B2%A0%EA%B4%91%EC%84%9D";
+    assert_eq!(ok(&api, get("/api/icons")).await, empty);
+    assert!(!icons.exists());
+    assert_eq!(send(&api, get(url)).await.status(), 404);
+
+    fs::create_dir_all(&icons).unwrap();
+    let formats: [(&str, &str, &[u8]); 4] = [
+        ("png", "image/png", PNG),
+        ("webp", "image/webp", b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0"),
+        ("jpg", "image/jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF\0"),
+        ("jpeg", "image/jpeg", b"\xff\xd8\xff\xe1\0\x08Exif\0\0"),
+    ];
+    let path = |ext: &str| icons.join(format!("철광석.{ext}"));
+    for (ext, _, bytes) in formats.into_iter().rev() {
+        fs::write(path(ext), bytes).unwrap();
+    }
+    for invalid in [
+        "/api/icons/file",
+        "/api/icons/file?name=",
+        &format!("{url}&name=other"),
+    ] {
+        assert_eq!(send(&api, get(invalid)).await.status(), 404);
+    }
+    for (version, (ext, mime, bytes)) in formats.into_iter().enumerate() {
+        let index = ok(&api, get("/api/icons")).await;
+        assert_eq!(index["items"], json!(["철광석"]));
+        let res = send(&api, get(&format!("{url}&v={version}"))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()["content-type"], mime);
+        assert_eq!(res.headers()["cache-control"], "no-store");
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(to_bytes(res.into_body(), 128).await.unwrap(), bytes);
+        fs::remove_file(path(ext)).unwrap();
+    }
+    assert_eq!(ok(&api, get("/api/icons")).await, empty);
+    assert_eq!(send(&api, get(url)).await.status(), 404);
+}
+
+#[tokio::test]
+async fn icons_exclude_invalid_files_from_listing_and_direct_access() {
+    let (dir, api, _) = app();
+    let icons = dir.path().join("icons");
+    fs::create_dir_all(icons.join("a")).unwrap();
+    fs::write(dir.path().join("outside.png"), PNG).unwrap();
+    for file in ["a/b.png", "a..b.png", "wrong.jpg", "ignored.gif"] {
+        fs::write(icons.join(file), PNG).unwrap();
+    }
+    #[cfg(unix)]
+    for file in ["a\\b.png", "a:b.png", "a\nb.png"] {
+        fs::write(icons.join(file), PNG).unwrap();
+    }
+    fs::write(icons.join("fake.png"), b"plain text").unwrap();
+    let mut oversized = PNG.to_vec();
+    oversized.resize(512 * 1024 + 1, 0);
+    fs::write(icons.join("large.png"), oversized).unwrap();
+    assert_eq!(ok(&api, get("/api/icons")).await["items"], json!([]));
+    for name in [
+        "../outside",
+        "%2e%2e%2foutside",
+        "a/b",
+        "a%2Fb",
+        "a%5Cb",
+        "a..b",
+        "a%00b",
+        "a%0Ab",
+        "a%3Ab",
+        "absent",
+        "wrong",
+        "ignored",
+        "fake",
+        "large",
+    ] {
+        let req = get(&format!("/api/icons/file?name={name}"));
+        assert_eq!(send(&api, req).await.status(), 404, "{name}");
+    }
+    let mut foreign = get("/api/icons");
+    foreign
+        .headers_mut()
+        .insert("origin", "https://example.invalid".parse().unwrap());
+    assert_eq!(send(&api, foreign).await.status(), 403);
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn icons_reject_symlinks_to_an_external_image() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+    let (dir, api, _) = app();
+    let icons = dir.path().join("icons");
+    fs::create_dir(&icons).unwrap();
+    let outside = dir.path().join("real.png");
+    fs::write(&outside, PNG).unwrap();
+    let linked = symlink_file(outside, icons.join("link.png"));
+    #[cfg(windows)]
+    if linked
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(1314))
+    {
+        return; // Windows can require the Create symbolic links privilege.
+    }
+    linked.unwrap();
+    assert_eq!(ok(&api, get("/api/icons")).await["items"], json!([]));
+    assert_eq!(
+        send(&api, get("/api/icons/file?name=link")).await.status(),
+        404
+    );
 }
 
 #[tokio::test]
