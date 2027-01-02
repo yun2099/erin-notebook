@@ -1,5 +1,5 @@
 .topbar{gap:clamp(12px,2vw,28px)}
-.topbar nav{gap:clamp(14px,1.7vw,24px)}
+.topbar nav{gap:clamp(12px,1.45vw,20px)}
 .topbar .utilities{gap:14px}
 #checkUpdate{font-weight:600}
 #checkUpdate:disabled:not([hidden]) svg{opacity:.5}
@@ -8,7 +8,7 @@
 .update-line button{min-height:32px;padding:6px 13px;font-size:13px}
 #manualUpdate{text-decoration:underline}
 #appVersion{color:var(--muted);font-weight:500}
-@media(max-width:1170px){
+@media(max-width:1250px){
   .topbar .utilities{gap:10px}
   #checkUpdate span{display:none}
   #checkUpdate{height:34px;min-width:26px}
@@ -16,9 +16,9 @@
   .profile select{min-width:0;max-width:14vw}
   .topbar .avatar{display:none}
 }
-@media(max-width:1010px){
+@media(max-width:1060px){
   .topbar{display:flex;height:auto;flex-wrap:wrap;padding-top:12px;gap:0}
-  .topbar nav{width:100%;order:3;height:54px;gap:20px}
+  .topbar nav{width:100%;order:3;height:54px;gap:clamp(12px,1.9vw,20px)}
   .profile select{max-width:35vw}
   #checkUpdate span{display:inline}
   #connection{margin-left:auto}
@@ -40,4 +40,13 @@
   .topbar .brand{font-size:18px}
   .topbar .brand img{width:28px}
   .topbar nav a{font-size:13px}
+}
+
+@media(max-width:620px){
+  .topbar nav{justify-content:space-between;gap:4px 8px;overflow:visible}
+  .topbar nav a{font-size:clamp(11px,3.3vw,14px)}
+  .topbar #connection{margin:3px 0 0 auto}
+}
+@media(max-width:360px){
+  .topbar nav{gap:4px 5px}
 }

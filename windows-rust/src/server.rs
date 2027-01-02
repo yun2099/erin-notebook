@@ -123,6 +123,7 @@ pub async fn serve(
         crate::recipes::initialize(&db)?;
         crate::merchant::initialize(&db)?;
         crate::cli::market::initialize(&db)?;
+        crate::stats::initialize(&db)?;
     }
     let (stop, mut stopping) = watch::channel(false);
     let cli = Arc::new(Engine::new());

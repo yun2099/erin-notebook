@@ -1,10 +1,10 @@
-# 에린 수첩 v0.4.0 · Windows Rust 설계와 구현 범위
+# 에린 수첩 v0.5.0 · Windows Rust 설계와 구현 범위
 
 승인된 설계 · 대상 Windows 10/11 x64 · 배포물 `erin-notebook.exe`
 
 [실행 및 빌드 안내](windows-rust/README.md) · [Windows CI](.github/workflows/build-windows.yml)
 
-Rust 앱은 SQLite에 재고·골드 이력, 공식 제작·가공 목록과 레시피 편집값, 물물교환·골드 상점과 사용 기록, 마지막 거래소 시세를 저장한다. **재고 관리**, **레시피 관리**, **가공 계산기**, **조달 관리**는 같은 DB를 사용한다. 계산 결과와 진행 중인 가공 작업은 따로 저장하지 않는다. 드랍 통계는 후속 설계다.
+Rust 앱은 SQLite에 재고·골드 이력, 공식 제작·가공 목록과 레시피 편집값, 물물교환·골드 상점과 사용 기록, 마지막 거래소 시세, 공식 확률 및 캐릭터별 실측 기록을 저장한다. **재고 관리**, **레시피 관리**, **가공 계산기**, **조달 관리**, **확률·통계**는 같은 DB를 사용한다. 계산 결과와 진행 중인 가공 작업은 따로 저장하지 않는다.
 
 ## 1. Windows 명세와 확인 범위
 
@@ -25,7 +25,7 @@ v0.3.0은 사용자가 실제 Windows 게임 환경에서 확인했다. v0.4.0 �
 | `get_market_prices` | `Results`의 `Query`, `Matched` 및 `Rows`에 `DisplayName`, `InStock`, `MinUnitPrice` | 거래소 이름 검색, 규격별 매물 유무와 최저가 캐시 |
 | `get_market_price_detail` | 품목 규격, `MinAskUnitPrice`와 `PriceTiers`의 `UnitPrice`, `Count` | 선택한 항목의 최저 세 가격대까지 수량별 소계 계산 |
 
-명세에 나온 거래소 시세는 데카 단위이며 조회 조건이 필요하다. 현재 명세로는 물물교환 조건, 골드 상점 가격·일일 및 주간 한도, 가공의 전체 투입량·기본 시간, 공식 드랍 확률과 시도별 결과를 확인할 수 없다. 작업의 남은 시간을 1회 가공 시간으로 사용하지 않는다.
+명세에 나온 거래소 시세는 데카 단위이며 조회 조건이 필요하다. 현재 명세로는 NPC별 구매 완료 여부, 채집 시도 수, 물물교환 조건, 골드 상점 가격·일일 및 주간 한도, 가공의 전체 투입량·기본 시간, 공식 드랍 확률과 시도별 결과를 확인할 수 없다. 작업의 남은 시간을 1회 가공 시간으로 사용하지 않는다.
 
 ## 2. 연결 경로와 로컬 API
 
@@ -101,7 +101,7 @@ flowchart LR
   "request_id": "example-001",
   "captured_at": "2027-01-01T12:00:00+09:00",
   "locations": {
-    "bag": {"complete": true, "items": [{"name": "철광석", "qty": 10}]},
+    "bag": {"complete": true, "items": [{"name": "가상 철광석", "qty": 10}]},
     "personal": {"complete": false, "error": "조회 미완료"}
   }
 }
@@ -152,7 +152,7 @@ flowchart LR
 {
   "kind": "alter", "name": "가상 주괴", "yield_qty": 2,
   "inputs": [{"name": "가상 원목", "qty": 3}],
-  "facility": "용광로", "seconds": 120,
+  "facility": "가상 용광로", "seconds": 120,
   "levels": [{"level": 2, "reduction_sec": 10}, {"level": 3, "reduction_sec": 20}]
 }
 ~~~
@@ -168,7 +168,7 @@ flowchart LR
 {
   "recipe_id": "조회한 레시피 ID", "qty": 5, "character_id": 1,
   "mode": "slots", "slots": 2, "shared_slots": false,
-  "levels": {"용광로": 2}, "facility_slots": {"용광로": 2}, "choices": {}
+  "levels": {"가상 용광로": 2}, "facility_slots": {"가상 용광로": 2}, "choices": {}
 }
 ~~~
 
@@ -223,6 +223,41 @@ flowchart LR
 - `Matched:false`는 거래 가능 품목 없음, `InStock:false`는 품절이다. `checked_at`은 목록 조회 시각, `detail_at`은 해당 규격의 상세 조회 시각이다. 일반 시세 갱신 시 이전 상세 수량을 버린다. 사용자가 접속 중인 게임의 시세이며 프로필 전환만으로 갱신되지 않는다.
 - 데카 단가 × 부족량은 수량을 확인하기 전의 예상액이다. 상세 가격이 있으면 각 가격대의 실제 수량 범위에서만 소계를 합산한다. 최저 세 가격대까지의 수량이 부족하면 남은 수량과 금액 미정을 표시한다. 데카와 골드를 환산하지 않으며 게임 거래는 실행하지 않는다.
 
+### 확률·통계와 조달 상태
+
+[통계 서비스](windows-rust/src/stats.rs) · [스냅샷 비교](windows-rust/src/stats/delta.rs) · [표 검증](windows-rust/src/stats/table.rs) · [집계](windows-rust/src/stats/summary.rs)
+
+모든 통계 요청은 로컬 JSON POST다. `scope` 기본값은 `character`이다. 캐릭터 미선택 시에는 공통 공식 확률만 조회한다. `all`은 DB 전체 캐릭터를 합산한다. 합산 화면에서도 실측 저장 대상과 전후 비교 대상은 반드시 `character_id`로 지정한다.
+
+| 경로 | 입력과 결과 |
+|---|---|
+| `/api/stats/read` | `character_id`, `scope`에 따라 `summary`, 최근 미취소 `observations` 최대 100건과 `activities`를 반환한다. 최근 목록에 캐릭터명·서버·계정 별칭을 포함한다. |
+| `/api/stats/rate` | `activity`, 선택 `condition`, `item`, 숫자 `percent`, 선택 `source`와 `effective_date`로 새 이력을 추가한다. |
+| `/api/stats/rate-history` | 활동·조건·아이템 조합의 `history`를 최근 저장 순서로 반환한다. |
+| `/api/stats/import` | `text`에 UTF-8 CSV 또는 TSV를 보낸다. `apply:false`면 변경될 `rates`만 반환한다. 각 행의 `change`는 `add` 또는 `update`다. `apply:true`면 다시 비교한 후 변경된 행만 저장한다. |
+| `/api/stats/delta` | 같은 캐릭터의 `before_run`, `after_run`을 지정한다. `item`이 있으면 `before`, `after`, `change`를, 생략하면 `changed` 및 동명 다중 품목명 `ambiguous`를 반환한다. 두 방식 모두 `locations`를 포함한다. |
+| `/api/stats/observe` | 활동·조건·아이템, `attempts`, `quantity`, 선택 `successes`와 `note`를 받는다. 전후 비교 시 두 실행 ID와 `confirmed:true`가 필요하다. |
+| `/api/stats/cancel` | `observation_id`의 취소 이력을 추가한다. 캐릭터별 범위에서 다른 캐릭터의 기록은 취소할 수 없다. |
+
+쓰기는 SQLite `IMMEDIATE` 트랜잭션에서 검사와 저장을 처리하고 같은 범위의 새 조회 결과를 반환한다. 표는 BOM을 제거하고 `exchange::check_quotes`와 CSV 파서로 검증한다. **활동, 아이템, 공식 확률(%)** 열은 필수다. 조건·출처·적용일은 선택이며 확률 값 끝에 %를 붙여도 된다. 같은 조합의 중복 행 또는 잘못된 행이 있으면 전체 등록을 거부한다.
+
+활동과 아이템은 각 1~160자, 조건은 200자, 출처는 1,000자, 메모는 300자까지 허용한다. 공식 확률은 0~100의 유한수이고 적용일은 유효한 `YYYY-MM-DD`여야 한다. 적용일은 이력으로 보존하고 최신 공식 확률은 마지막으로 저장한 행을 쓴다. 공식 확률만 있는 조합은 시도 수와 기록 수가 0이고 실측 지표는 `null`이다.
+
+- 전후 비교는 같은 캐릭터의 정상 실행 두 건 중 이전 조회 시각이 더 빠르고 정상 저장 위치 집합이 비어 있지 않으며 정확히 일치할 때 허용한다. 해당 두 실행의 직접 관측값만 더한다. 이름이 같은 품목 ID가 여러 개면 해당 품목의 단일 비교를 거부한다. 서버는 저장 시 차이를 다시 계산해 원본 순변동 `raw_change`와 확인한 획득 수를 각각 보존한다.
+- 시도 수는 1~10억, 획득 수는 0~1조 범위의 정수다. 성공 횟수는 0 이상이며 시도 수와 획득 수 중 작은 값을 넘을 수 없다. 획득 수가 양수이면 성공 횟수는 양수이거나 미입력이어야 한다. 캐릭터·활동·조건·전후 구간이 같은 미취소 기록은 품목 중복을 거부하고 다른 품목에는 동일한 시도 수를 요구한다.
+- 활동·조건·품목별 미취소 기록 건수 `sample_count`, 총 시도 수 `attempts`, 총 획득 수 `quantity`를 합산한다. `yield_per_attempt = quantity / attempts`는 개/회 단위다. 성공 횟수가 한 건이라도 비면 `successes`, `success_percent`, `ci_low_percent`, `ci_high_percent`, `within_ci`를 모두 `null`로 둔다.
+- 모든 기록에 성공 횟수가 있으면 `n = attempts`, `p = successes / n`, `z = 1.959963984540054`로 둔다. 실측 성공률은 `100p`이고 95% Wilson 구간은 `100 × (p + z²/(2n) ± z√((p(1−p) + z²/(4n))/n)) / (1 + z²/n)`이다. 양 끝을 0~100으로 제한한다. 공식 확률이 있을 때만 반올림 전 양 끝값을 포함해 `within_ci`를 판단한다. 개/회에는 이 구간을 적용하지 않는다.
+
+### 재고·골드 추이
+
+[`GET /api/trends`](windows-rust/src/inventory/trends.rs)는 `character_id` 필수, `days`는 1~3650일 또는 생략 시 전체다. `item`은 동명 품목 합산, `item_id`는 단일 품목이며 동시에 지정할 수 없다. 둘 다 생략하면 `item:null`이다. `items`에는 기간과 무관하게 해당 위치 이력에 나타난 품목명만 담는다.
+
+- 정상 위치 스냅샷을 `(captured_at, run_id)` 순으로 재생한다. 해당 시점의 조회 시각과 실행 ID를 모두 넘지 않는 마지막 정상 수량을 위치별로 이월한다. 기간 시작 전 상태도 반영한 뒤 범위 밖 포인트만 제외한다. 실패한 위치는 이월하고 성공한 빈 위치는 0이다. 같은 계정·서버의 공용 위치를 한 번만 반영한다.
+- `item.points`는 실행 번호, 시각, 가방·개인·공용, 확인분 `subtotal`을 담는다. 세 위치가 확인되기 전에는 `total:null`이다. `multiple_variants`는 여러 ID를 합산했을 때 참이다. `gold.points`는 선택한 캐릭터가 실제로 저장한 실행 번호·시각·잔액 `amount`만 담는다.
+- 요약의 `count`, `min`, `max`, `latest`는 기간 내 확인분 소계 또는 잔액을 사용한다. 두 점 이상일 때만 `net_change`를 마지막 값에서 첫 값을 빼서 계산한다. [내장 SVG 그래프](windows-rust/web/static/chart.js)는 조회 순서대로 점을 배치하고 키보드 이동, 포인터 읽기와 펼칠 수 있는 수치 표를 제공한다.
+
+[조달 상태 필터](windows-rust/web/static/supply.js)는 교환·상점의 1회 기준 `possible === true`, `remaining > 0`, `remaining === 0`, `affordable === false`를 각각 사용한다. 무제한과 미확인 값은 남은 횟수 통계에서 제외한다. 재료·골드 부족과 횟수 소진은 동시에 성립할 수 있다. 검색과 주기, 상태 필터는 함께 적용한다. 상단 요약은 선택한 탭 전체의 직접 기록을 기준으로 하며 거래소에서는 숨긴다.
+
 ### Windows 업데이트 API
 
 [버전 확인](windows-rust/src/update.rs) · [릴리스와 해시 검증](windows-rust/src/update/release.rs) · [파일 교체 및 복구](windows-rust/src/update/files.rs)
@@ -231,7 +266,7 @@ flowchart LR
 |---|---|
 | `GET /api/update` | 앱 시작 시 확인한 `current`, `supported`, `available`과 Windows에서의 확인 성공 여부 `checked`를 반환한다. 새 버전이 있으면 `version`을 제공한다. |
 | `POST /api/update/check` | `{}`로 공개 GitHub Releases를 다시 확인한다. 오프라인일 때도 로컬 앱을 계속 실행한다. |
-| `POST /api/update/install` | 예시 `{"version":"v0.4.1"}`. 실제 확인된 후보와 현재 공개 후보가 모두 일치할 때만 교체한다. 성공하면 `{"status":"restarting"}`을 반환한다. |
+| `POST /api/update/install` | 예시 `{"version":"v0.5.1"}`. 실제 확인된 후보와 현재 공개 후보가 모두 일치할 때만 교체한다. 성공하면 `{"status":"restarting"}`을 반환한다. |
 
 1. Windows에서만 `yun2099/erin-notebook`의 공개 릴리스를 HTTPS로 확인한다. 현재보다 높은 정식 `vX.Y.Z` 태그만 허용한다. 브라우저는 설치할 경로나 URL을 지정할 수 없다. 설치 버튼을 누르기 전에는 실행 파일을 내려받지 않는다.
 2. 릴리스의 `erin-notebook.exe.sha256`과 `erin-notebook.exe`를 받는다. 크기와 SHA-256을 검증하고 제공된 GitHub 자산 해시와도 대조한다. 실행 파일 옆의 임시 파일에 저장한 뒤 다시 해시를 확인한다. 체크섬은 동일 릴리스의 파일 일치 여부를 확인하는 용도다.
@@ -240,7 +275,7 @@ flowchart LR
 
 ## 3. SQLite ERD
 
-[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력, 제작·가공 목록, 레시피 편집값, [교환·상점 테이블](windows-rust/src/merchant/schema.sql) 4개와 [거래소 시세](windows-rust/src/cli/market/cache.rs)를 더해 15개 테이블을 사용한다.
+[기본 재고 테이블](windows-rust/migrations/001_inventory.sql) 7개에 골드 이력, 제작·가공 목록, 레시피 편집값, [교환·상점 테이블](windows-rust/src/merchant/schema.sql) 4개와 [거래소 시세](windows-rust/src/cli/market/cache.rs)를 더한 기존 15개 테이블에 [확률·통계 테이블](windows-rust/src/stats/schema.sql) 5개를 추가해 총 20개를 사용한다. v0.4.0의 기존 테이블과 행은 유지한다. 시작 시 기존 초기화에 이어 통계 테이블과 인덱스가 없을 때만 생성한다.
 
 ~~~mermaid
 erDiagram
@@ -305,7 +340,7 @@ erDiagram
 
 목표 레시피·수량, 시설 레벨과 슬롯 설정, 하위 레시피 선택은 브라우저의 `localStorage`에 캐릭터 ID별로 기억한다. 캐릭터 미선택 시에는 별도 키를 쓴다. 브라우저나 포트가 달라지면 이전 계산 설정을 읽을 수 없지만 같은 DB의 재고와 레시피는 유지된다.
 
-### 후속 단계의 ERD
+### 확률·통계 ERD
 
 ~~~mermaid
 erDiagram
@@ -317,9 +352,18 @@ erDiagram
     sync_runs |o--o{ observations : after
     observations ||--|{ observation_items : yields
     items ||--o{ observation_items : obtained
+    observations ||--o| observation_cancellations : cancels
 ~~~
 
-- **통계** — 공식 확률은 출처·조건·적용일을 보존한다. 같은 캐릭터와 위치 범위의 전후 기록을 비교하고 소비·이동을 확인한 뒤 누적한다. 총 획득량을 총 시도 수로 나눈 값은 개/회로 표시한다. 성공한 시도 수가 있을 때만 성공률을 별도로 표시한다.
+| 테이블 | 키와 역할 |
+|---|---|
+| activities | 활동명과 조건 조합이 유일하다. 조건 생략 시 빈 문자열을 사용한다. |
+| official_rates | 활동·품목 FK, 확률·출처·적용일·기록 시각을 추가 전용 이력으로 저장한다. |
+| observations | 캐릭터·활동 FK, 시도 수, 전후 실행 FK 쌍, 메모와 기록 시각을 저장한다. 두 실행은 모두 없거나 서로 다른 두 값이어야 한다. |
+| observation_items | 기록 ID와 품목 ID가 복합 PK다. 획득 수·성공 횟수·원본 순변동을 구분한다. |
+| observation_cancellations | 실측 ID가 PK이자 FK다. 취소 시각만 추가하고 원본을 보존한다. |
+
+공식 확률과 실측 품목은 `items`에서 `external_key IS NULL AND name=? AND variant=''`인 로컬 항목을 공유한다. 확률만 등록해도 재고 스냅샷은 바뀌지 않는다.
 
 기존 Python 앱의 재고는 CSV로 내보내고 Windows 앱의 미리보기에서 내용을 확인한다. 이전 이력까지 필요한 경우 원본 DB를 따로 보존한다. Rust 앱끼리 업데이트할 때는 같은 저장 모드의 기존 SQLite DB를 사용한다.
 
@@ -339,6 +383,8 @@ windows-rust/
     cli.rs · cli/             공식 CLI 자동 연결, 명령 캐시, 묶음 생성과 재고 검증
     connector.rs             구버전 MCP 호환 API
     inventory.rs · inventory/  검증, 트랜잭션 및 시점별 재고 조회
+    inventory/trends.rs     위치별 이월과 캐릭터별 골드 추이
+    stats.rs · stats/        공식 확률 이력, 실측 기록과 집계, 전후 비교
     master.rs · master/      제작·가공 검증과 저장
     recipes.rs · recipes/    공식 목록과 편집값 병합, 표 미리보기와 저장
     planner.rs · planner/    다단계 재고 차감, 시설별 시간 계산 및 테스트
@@ -348,6 +394,8 @@ windows-rust/
     exchange.rs              CSV·TSV 입출력
   migrations/                실행 파일에 포함할 SQL
   web/                       HTML·CSS·JS·SVG
+  web/static/stats*.js       확률 · 통계 메뉴 및 입력 화면
+  web/static/chart.js        통계 탭과 재고 상세의 공용 SVG 그래프
   tests/                     HTTP 통합 테스트
   send-sync.ps1              선택 사항인 JSON 전송 도구
 ~~~
@@ -386,6 +434,11 @@ dumpbin /DEPENDENTS .\target\x86_64-pc-windows-msvc\release\erin-notebook.exe
 
 | 검증 대상 | 입력 | 기대 결과 |
 |---|---|---|
+| DB 호환 | v0.4.0의 재고·골드·마스터·레시피·조달·시세가 있는 DB를 다시 열고 실측 저장 | 기존 조회 결과 보존, 재시작 후 통계 유지, 외래 키 오류 없음 |
+| 확률 표 | UTF-8 BOM, 인용된 쉼표, 잘못된 한 행, 동일 표 재적용 | 미리보기 무변경, 오류 시 전체 취소, 변경된 이력만 추가 |
+| 실측 | 10회 시도 중 0·5·10회 성공, 성공 횟수 미입력 기록 추가 | Wilson 경계와 중간값 검증, 누락 시 성공 지표만 숨김 |
+| 전후 비교 | 위치 불일치, 역순, 중복, 미확인, 취소 후 재등록 | 앞의 네 경우 거부, 취소 후 재등록 허용 |
+| 추이 | 기간 밖 최초 동기화, 다른 캐릭터의 공용 변경, 소급 입력 | 이전 재고 이월, 공용 반영, 골드 분리, 시점 조회 결과와 일치 |
 | CLI 묶음 | 모의 명세에 인수 없는 조회 2개, 변경 명령, 필수 인수가 있는 명령을 포함 | 허용된 조회만 실행. 한글 원본 응답과 제외 사유 보존. 최신 동기화 번호 및 재고 CSV 유지 |
 | Windows 명세 | 검토한 31개 명령의 구조와 대조 | 묶음 조회 후보 8개, 묶음에서 제외 23개. 채집 대상은 묶음에서만, 거래소 2개는 품목 지정 시에만 조회 |
 | 거래소 | 모의 원목 12데카 2개, 15데카 4개. 부족분 8개 | 확인한 6개 소계 84데카, 남은 2개 비용 미정. 상세 시세와 시각 유지 |

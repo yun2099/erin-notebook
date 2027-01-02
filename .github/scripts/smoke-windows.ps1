@@ -199,7 +199,7 @@ function Assert-WindowsReads($logFile, [string[]]$expected) {
 
 function Test-RecipePlan($baseUrl, $post, $characterId) {
     $header = '종류', '산출물', '산출량', '재료명', '재료량', '시설', '기본시간(초)', '레벨별단축(초)', '변형'
-    $recipe = '가공', '가상 주괴', '2', '가상 원목', '3', '용광로', '120', '2:10|3:20', ''
+    $recipe = '가공', '가상 주괴', '2', '가상 원목', '3', '가상 용광로', '120', '2:10|3:20', ''
     $tsv = ($header -join "`t") + "`r`n" + ($recipe -join "`t")
     $body = @{ text = $tsv; apply = $false } | ConvertTo-Json -Compress
     $preview = Invoke-RestMethod @http @post -Uri "$baseUrl/api/recipes/import" -Body $body
@@ -219,7 +219,7 @@ function Test-RecipePlan($baseUrl, $post, $characterId) {
     $plan = @{
         recipe_id = $target[0].id
         character_id = $characterId
-        levels = @{ '용광로' = 2 }
+        levels = @{ '가상 용광로' = 2 }
         qty = 5
         slots = 2
     }
@@ -241,6 +241,35 @@ function Test-RecipePlan($baseUrl, $post, $characterId) {
     if ($shortage.raw.Count -ne 1 -or $shortage.raw[0].name -cne '가상 원목' -or
         $shortage.raw[0].needed -ne 60 -or $shortage.raw[0].used -ne 56 -or $shortage.raw[0].missing -ne 4) {
         throw 'Planner did not deduct the full stored stock.'
+    }
+}
+
+function Test-LocalStats($baseUrl, $post, $characterId, $itemId) {
+    foreach ($asset in 'stats.js', 'stats-forms.js', 'stats.css', 'chart.js', 'chart.css') {
+        $response = Invoke-WebRequest @http -Uri "$baseUrl/static/$asset"
+        if (!$response.RawContentLength) { throw "Missing embedded file $asset." }
+    }
+    $trends = Invoke-RestMethod @http -Uri "$baseUrl/api/trends?character_id=$characterId&item_id=$itemId&days=7"
+    if ($trends.item.latest -ne 100 -or $trends.item.count -ne 1 -or $trends.gold.count -ne 0) {
+        throw 'Incorrect inventory series after the first manual snapshot.'
+    }
+    $rate = @{
+        character_id = $characterId; activity = '가상 채집'; item = '가상 철광석'; percent = 50
+    }
+    $body = $rate | ConvertTo-Json -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/rate" -Body $body
+    if ($book.summary[0].sample_count -ne 0) { throw 'Official rates must not generate samples.' }
+    $body = @{ character_id = $characterId; activity = $rate.activity; item = $rate.item
+        attempts = 10; quantity = 12; successes = 5 } | ConvertTo-Json -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/observe" -Body $body
+    $summary = $book.summary[0]
+    if ($summary.yield_per_attempt -ne 1.2 -or $summary.success_percent -ne 50 -or !$summary.within_ci) {
+        throw 'Unexpected yield, success rate or Wilson comparison.'
+    }
+    $body = @{ character_id = $characterId; observation_id = $book.observations[0].id } | ConvertTo-Json -Compress
+    $book = Invoke-RestMethod @http @post -Uri "$baseUrl/api/stats/cancel" -Body $body
+    if ($book.observations.Count -ne 0 -or $book.summary[0].percent -ne 50 -or $book.summary[0].attempts -ne 0) {
+        throw 'Cancellation must preserve the official rate and exclude the sample.'
     }
 }
 
@@ -407,13 +436,14 @@ try {
     }
     $query = "character_id=$($sync.character_id)"
     $inventory = Invoke-RestMethod @http -Uri "$baseUrl/api/inventory?$query"
-    $ore = @($inventory.rows | Where-Object -Property name -EQ '철광석')
+    $ore = @($inventory.rows | Where-Object -Property name -EQ '가상 철광석')
     if ($inventory.rows.Count -ne 4 -or $ore.Count -ne 1 -or
         $ore[0].bag -ne 60 -or $ore[0].personal -ne 24 -or
         $ore[0].shared -ne 16 -or $ore[0].total -ne 100) {
         throw 'Unexpected inventory totals for examples/sync.json.'
     }
 
+    Test-LocalStats $baseUrl $post $sync.character_id ($ore[0].item_id)
     Invoke-WebRequest @http -Uri "$baseUrl/api/inventory.csv?$query" -OutFile $csvFile
     $bytes = [System.IO.File]::ReadAllBytes($csvFile)
     if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xef -or $bytes[1] -ne 0xbb -or $bytes[2] -ne 0xbf) {
@@ -421,7 +451,7 @@ try {
     }
     $csv = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes, 3, $bytes.Length - 3)
     if (!$csv.EndsWith([System.Environment]::NewLine)) { throw 'Missing CSV line terminator.' }
-    $csvOre = @(ConvertFrom-Csv -InputObject $csv | Where-Object -Property '아이템명' -EQ '철광석')
+    $csvOre = @(ConvertFrom-Csv -InputObject $csv | Where-Object -Property '아이템명' -EQ '가상 철광석')
     if ($csvOre.Count -ne 1 -or $csvOre[0].'총합' -ne '100') { throw 'CSV totals differ from the inventory API.' }
 
     $retry = & (Join-Path $repo 'windows-rust/send-sync.ps1') -Path (Join-Path $repo 'examples/sync.json') -EndpointFile $endpoint

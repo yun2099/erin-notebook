@@ -3,7 +3,7 @@ import {itemArt} from './items.js';
 
 const kinds={alter:'가공',craft:'제작'};
 const header='종류\t산출물\t산출량\t재료명\t재료량\t시설\t기본시간(초)\t레벨별단축(초)\t변형';
-const example=header+'\n가공\t철괴\t2\t철광석\t3\t용광로\t120\t2:10|3:20\t\n가공\t철괴\t2\t석탄\t1\t용광로\t120\t2:10|3:20\t';
+const example=header+'\n가공\t가상 철괴\t2\t가상 철광석\t3\t가상 용광로\t120\t2:10|3:20\t\n가공\t가상 철괴\t2\t가상 석탄\t1\t가상 용광로\t120\t2:10|3:20\t';
 const numberAttrs='min="1" max="1000000000000" step="1"';
 const fold=value=>String(value??'').trim().normalize().toLowerCase();
 const count=value=>Number.isFinite(value)?n(value):'—';

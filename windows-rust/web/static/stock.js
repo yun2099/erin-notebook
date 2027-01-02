@@ -1,4 +1,5 @@
 import {$,action,api,button,dialog,esc,field,filePicker,icon,keys,modal,n,places,readFile,run,simpleTable,source,state,title,toast,when} from './ui.js';
+import {renderStockTrend} from './chart.js';
 import {art} from './art.js';
 import {itemArt} from './items.js';
 
@@ -27,7 +28,9 @@ function detail(row){
   const meta=state.stock?.locations;
   modal(row.name,`<div class="detail"><span class="tile">${itemArt(row.name)}</span><b>${row.total==null?'확인분':'총 보유량'} ${n(row.subtotal)}개</b>${esc(row.variant)} ${row.external_id?'ID '+esc(row.external_id):''}</div>
   ${simpleTable(['위치','수량','출처','마지막 조회'],keys.map(k=>[places[k],n(row[k]),source[meta[k].source]||'—',when(meta[k].captured_at)]))}
-  ${keys.filter(k=>meta?.[k].error).map(k=>`<p class="warn">${places[k]} · ${esc(meta[k].error)}</p>`).join('')}`);
+  ${keys.filter(k=>meta?.[k].error).map(k=>`<p class="warn">${places[k]} · ${esc(meta[k].error)}</p>`).join('')}
+  <div id="stockTrend"></div>`);
+  renderStockTrend($('#stockTrend'),row.item_id);
 }
 function ledger(){
   const rows=data().filter(r=>(!location||r[location]>0)&&[r.name,r.variant,r.external_id].some(v=>String(v??'').toLowerCase().includes(query.toLowerCase())));
@@ -128,7 +131,7 @@ export function syncDialog(refresh,tab='json',newCharacter=false){
     resetFilters();dialog.close();await refresh(result.character_id);
     toast(result.status==='ok'?'동기화 기록을 저장했습니다.':result.status==='partial'?'일부 위치를 조회하지 못했습니다.':'조회 실패 기록을 저장했습니다.');
   };
-  const sample=JSON.stringify({account:'내 계정',server:'서버명',character:'캐릭터명',source:'manual',locations:{bag:{complete:true,items:[{name:'철광석',qty:5}]}}},null,2);
+  const sample=JSON.stringify({account:'내 계정',server:'서버명',character:'캐릭터명',source:'manual',locations:{bag:{complete:true,items:[{name:'가상 철광석',qty:5}]}}},null,2);
   const url=window.location.origin+'/api/sync';
   const transfer=`<details><summary>로컬 전송 주소</summary>
     <p>이 PC에서 아래 주소로 재고 JSON을 보낼 수 있습니다. 위치별로 전체 목록을 받았을 때만 complete를 true로 지정하세요.</p>
@@ -139,7 +142,7 @@ export function syncDialog(refresh,tab='json',newCharacter=false){
   $('#syncBody').innerHTML=`<form id="syncForm">
     ${csv?`<div class="fields">${identity}</div><p>열 제목을 포함해 표를 붙여넣거나 CSV·TSV 파일을 선택하세요. 입력한 위치는 전체 목록이 교체됩니다. 미조회 위치의 열은 빼거나 통째로 비워 두고, 수량이 없는 재료는 0으로 입력하세요.</p>`:
       '<p>재고 JSON을 붙여넣거나 파일을 선택하세요. 보내지 않은 위치는 그대로 유지합니다.</p>'}
-    ${filePicker(csv)}<textarea id="sheet" aria-label="재고 데이터" required rows="8" placeholder="${esc(csv?'아이템명\t가방\t개인보관함\t공용보관함\n철광석\t20\t15\t8':sample)}"></textarea>
+    ${filePicker(csv)}<textarea id="sheet" aria-label="재고 데이터" required rows="8" placeholder="${esc(csv?'아이템명\t가방\t개인보관함\t공용보관함\n가상 철광석\t20\t15\t8':sample)}"></textarea>
     <div id="preview"></div><div class="end"><button class="primary" id="apply">미리보기</button></div></form>${csv?'':transfer}`;
   if(!csv)action('#copyUrl',async()=>{
     const info=$('#copyResult'),input=$('#syncUrl');

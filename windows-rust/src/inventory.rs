@@ -3,6 +3,7 @@
 
 mod input;
 mod read;
+pub mod trends;
 
 #[cfg(test)]
 mod tests;

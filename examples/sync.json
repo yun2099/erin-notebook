@@ -7,25 +7,25 @@
     "bag": {
       "complete": true,
       "items": [
-        {"name": "철광석", "qty": 40},
-        {"name": "철광석", "qty": 20},
-        {"name": "양털", "qty": 32},
-        {"name": "통나무", "qty": 12}
+        {"name": "가상 철광석", "qty": 40},
+        {"name": "가상 철광석", "qty": 20},
+        {"name": "가상 양털", "qty": 32},
+        {"name": "가상 통나무", "qty": 12}
       ]
     },
     "personal": {
       "complete": true,
       "items": [
-        {"name": "철광석", "qty": 24},
-        {"name": "철 주괴", "qty": 3},
-        {"name": "양털", "qty": 16}
+        {"name": "가상 철광석", "qty": 24},
+        {"name": "가상 철 주괴", "qty": 3},
+        {"name": "가상 양털", "qty": 16}
       ]
     },
     "shared": {
       "complete": true,
       "items": [
-        {"name": "통나무", "qty": 40},
-        {"name": "철광석", "qty": 16}
+        {"name": "가상 통나무", "qty": 40},
+        {"name": "가상 철광석", "qty": 16}
       ]
     }
   }

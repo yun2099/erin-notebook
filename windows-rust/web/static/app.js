@@ -2,6 +2,7 @@ import {$,action,api,button,dialog,error,esc,field,icon,modal,run,state,toast} f
 import {openMaster,paintMaster} from './master.js';
 import {renderStock,resetFilters,syncDialog} from './stock.js';
 import {renderRecipes} from './recipes.js';
+import {renderStats} from './stats.js';
 import {renderSupply} from './supply.js';
 import {setupUpdates} from './update.js';
 import {renderPlanner} from './planner.js';
@@ -9,7 +10,7 @@ import {showWorks,checkBag,fillRealm} from './life.js';
 
 let latest=0,revision=0,stopped=false,polling=false;
 let selectedRecipe=null;
-const page=()=>['#recipes','#planner','#supply'].includes(location.hash)?location.hash:'#stock';
+const page=()=>['#recipes','#planner','#supply','#stats'].includes(location.hash)?location.hash:'#stock';
 function showMaster(){
   openMaster(collectMaster,()=>requestCli('check'),bundleDialog);
   paintStatus();
@@ -70,6 +71,10 @@ async function refresh(selected=state.id){
       link.setAttribute('aria-current','page');
       document.title='에린 수첩 · '+link.textContent;
     }else link.removeAttribute('aria-current');
+  }
+  if(section==='#stats'){
+    await renderStats();
+    return;
   }
   if(section==='#supply'){
     await renderSupply();

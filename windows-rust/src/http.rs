@@ -3,7 +3,7 @@ use crate::{
     cli::{market, BundleSelection, Engine, Profile},
     connector, exchange, inventory, master, merchant, planner, recipes,
     server::connect,
-    update,
+    stats, update,
 };
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Query, Request, State},
@@ -132,6 +132,8 @@ pub(crate) fn router_with_cli(
         .route("/api/recipes/import", post(import_recipes))
         .route("/api/plan", post(plan))
         .route("/api/merchant/{operation}", post(merchant_action))
+        .route("/api/stats/{operation}", post(stats_action))
+        .route("/api/trends", get(trends))
         .route("/api/market", get(market_cache))
         .route("/api/market/prices", post(market_prices))
         .route("/api/market/detail", post(market_detail))
@@ -298,6 +300,55 @@ async fn plan(State(app): State<App>, body: Body) -> ApiResult {
     app.database(move |db| planner::calculate(db, &req))
         .await
         .map(Json)
+}
+
+async fn stats_action(
+    State(app): State<App>,
+    axum::extract::Path(operation): axum::extract::Path<String>,
+    body: Body,
+) -> ApiResult {
+    let task = match operation.as_str() {
+        "read" => stats::read,
+        "rate" => stats::rate,
+        "rate-history" => stats::rate_history,
+        "import" => stats::import,
+        "delta" => stats::delta,
+        "observe" => stats::observe,
+        "cancel" => stats::cancel,
+        _ => {
+            return Err(Failure(
+                StatusCode::NOT_FOUND,
+                "등록되지 않은 통계 작업입니다.".into(),
+            ))
+        }
+    };
+    let data = payload(body)?;
+    if !data.is_object() {
+        return Err(Failure::invalid("통계 요청은 JSON 객체로 입력하세요."));
+    }
+    app.database(move |db| task(db, &data)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrendsQuery {
+    character_id: i64,
+    days: Option<i64>,
+    item: Option<String>,
+    item_id: Option<i64>,
+}
+
+async fn trends(
+    State(app): State<App>,
+    query: Result<Query<TrendsQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult {
+    let Query(q) =
+        query.map_err(|_| Failure::invalid("캐릭터, 조회 기간 및 품목 조건을 확인하세요."))?;
+    app.database(move |db| {
+        inventory::trends::read(db, q.character_id, q.days, q.item.as_deref(), q.item_id)
+    })
+    .await
+    .map(Json)
 }
 
 async fn merchant_action(

@@ -1,0 +1,86 @@
+/* Shared, entirely local chart for inventory detail and the statistics tab. */
+.tr-controls{padding:17px 22px;display:flex;align-items:center;flex-wrap:wrap;gap:14px}
+.tr-controls>label,.tr-controls legend{color:#52665b;font-size:13px;font-weight:650}
+#trendItem,#trendSearch{background:white;border:1px solid #d6dfd8;border-radius:9px;color:var(--ink);font-size:14px;padding:8px 12px;max-width:410px;min-width:0;flex:1;height:40px;text-overflow:ellipsis}
+#trendSearch{max-width:180px;flex:.75}
+#trendSeries{width:100%;min-width:0;margin:0;padding:0;border:0;display:flex;align-items:center;gap:9px 20px;flex-wrap:wrap}
+#trendSeries legend{float:left;padding:0}
+#trendSeries label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:#43534b}
+#trendSeries input{width:15px;height:15px;margin:0;accent-color:var(--tr-color);cursor:pointer}
+.tr-subtotal{--tr-color:#14654b}
+.tr-bag{--tr-color:#366fc4}
+.tr-personal{--tr-color:#8c55b7}
+.tr-shared{--tr-color:#c25b32}
+.tr-amount{--tr-color:#ad6b06}
+.tr-period{margin-left:auto;background:#f0f4f0;display:flex;border-radius:10px;padding:4px;gap:2px}
+.tr-period button{font-size:13px;flex:auto;color:#607066;border:0;padding:6px 14px;min-height:32px;border-radius:7px;background:none}
+.tr-period button[aria-pressed=true]{background:white;color:var(--green);box-shadow:0 1px 4px #2744341c}
+.tr-card,.tr-controls+.tr-message:not(:empty){margin-top:18px}
+.tr-message:not(:empty){font-size:14px;color:var(--muted);text-align:center;padding:12px}
+.tr-message button{margin-left:6px;color:var(--green)}
+.tr-card{padding:21px 24px}
+.tr-card h2{font-size:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.tr-card h2 span{font-size:12px;color:var(--muted);font-weight:500}
+.tr-kpis{margin:16px 0 0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:stretch;background:#f5f8f5;border-radius:12px;padding:15px 0}
+#goldTrend .tr-kpis{background:#fcf8ef}
+.tr-kpis>div{padding:0 17px;min-width:0}
+.tr-kpis>div+div{border-left:1px solid #dfe7e066}
+.tr-kpis dt{font-size:12px;color:#5b6c62}
+.tr-kpis dd{margin:4px 0 0;line-height:1.25;letter-spacing:-.035em;font-size:clamp(17px,1.7vw,22px);font-weight:720;overflow-wrap:anywhere}
+.tr-kpis dd.tr-up,#itemTrend .tr-kpis>div:first-child dd{color:var(--green)}
+.tr-kpis dd.tr-down{color:#bf502b}
+#goldTrend .tr-kpis>div:first-child dd{color:#a65d09}
+.tr-notice,#stockTrend .tr-notice{margin:12px 0 0;color:var(--muted);font-size:13px;line-height:1.55}
+.tr-empty{padding:38px 14px;text-align:center;color:var(--muted);font-size:14px}
+.tr-empty svg{margin-right:9px}
+.tr-empty a{font-weight:600;color:var(--green)}
+.tr-readout,.tr-readout>div,.tr-readout span{display:flex;align-items:center;flex-wrap:wrap;gap:5px 18px}
+.tr-readout{font-size:13px;padding:18px 0 16px;justify-content:space-between}
+.tr-readout b{font-size:12px;font-weight:550;color:#53675b}
+.tr-readout span{gap:6px;font-weight:650}
+.tr-readout span::before{content:"";background:var(--tr-color);width:9px;height:9px;border-radius:50%}
+.tr-area{height:197px;display:flex;align-items:stretch;gap:14px;margin:8px 8px 0 1px;color:var(--muted);font-size:12px;line-height:1}
+.tr-axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;max-width:32%;margin:-6px 0}
+.tr-field{flex:1;min-width:0}
+.tr-graph{display:block;overflow:visible;cursor:crosshair;touch-action:pan-y}
+.tr-graph:focus-visible{outline:2px solid #377c60;outline-offset:6px;border-radius:4px}
+.tr-graph *{pointer-events:none}
+.tr-graph .tr-hit{pointer-events:all}
+.tr-ticks{display:flex;justify-content:space-between;margin-top:14px}
+.tr-hint{display:block;font-size:12px;color:var(--muted);margin:36px 0 0}
+.tr-values{margin-top:14px;border-top:1px solid var(--line);font-size:13px}
+.tr-values summary{cursor:pointer;font-weight:620;color:var(--green);padding:13px 0 0}
+.tr-values .scroll{margin-top:12px;max-height:320px;border:1px solid var(--line);border-radius:10px}
+.tr-values th,.tr-values td{font-size:13px;padding:8px 14px;text-align:right;height:40px}
+.tr-values th{position:sticky;top:0}
+.tr-values th:first-child,.tr-values td:first-child{text-align:left}
+#stockTrend{margin-top:20px}
+.tr-inset{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tr-inset h3{margin:0;font-size:16px}
+.tr-inset button{font-size:12px;min-height:28px;padding:5px 12px}
+.tr-inline{font-size:13px;color:var(--muted)}
+.tr-inline .tr-area{height:130px}
+@media(max-width:730px){
+ .tr-kpis>div{padding:0 9px}
+ .tr-card,.tr-controls{padding:16px}
+ .tr-controls{gap:11px}
+ .tr-controls .tr-period{width:100%;order:2}
+ #trendItem{max-width:none}
+ #trendSeries{gap:8px 14px}
+ #trendSeries legend{width:100%;margin-bottom:6px}
+ .tr-area{height:162px}
+ .tr-readout>div{gap:6px 12px}
+}
+@media(max-width:510px){
+ .tr-kpis{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:14px}
+ .tr-kpis>div:nth-child(4){border-left:0;grid-column:span 2}
+ .tr-kpis dd{font-size:16px}
+ .tr-period button{padding-inline:10px}
+ .tr-controls .tr-period button{padding-inline:6px}
+ .tr-readout,.tr-area{font-size:12px}
+ .tr-graph{min-width:0}
+ .tr-axis{font-size:11px}
+ .tr-inset button{padding-inline:8px}
+ .tr-inline .tr-area{height:117px}
+ .tr-values td,.tr-values th{font-size:12px;padding-inline:10px}
+}

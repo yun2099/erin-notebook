@@ -11,6 +11,18 @@ const item=(name,sub)=>`<span class="item"><span class="tile">${itemArt(name)}</
 const edit=(i)=>`<button type="button" class="plain" data-offer-edit="${i}">편집</button>`;
 const compareButton=i=>`<button type="button" class="plain" data-compare="${i}">조달 비교 ${icon('right',13)}</button>`;
 
+// A null remaining count means either an unlimited offer or no known profile.
+// Never treat it as zero, or infer an unused daily limit from the game.
+function matchesStatus(r,status){
+  switch(status){
+    case 'available':return r.possible===true;
+    case 'remaining':return r.remaining!=null&&r.remaining>0;
+    case 'exhausted':return r.remaining===0;
+    case 'insufficient':return r.affordable===false;
+    default:return true;
+  }
+}
+
 function offerRows(list,trade){
   return `<table class="sp-table"><thead><tr><th>${trade?'획득 아이템':'상품'}</th>
     <th>${trade?'1회 요구 재료':'구매 가격'}</th><th>1회 가능 여부</th><th>이용 한도</th><th>관리</th></tr></thead>
@@ -19,7 +31,7 @@ function offerRows(list,trade){
       <td data-label="${trade?'재료':'가격'}">${trade?
         r.materials.map(m=>`<div>${esc(m.name)} × ${n(m.qty)}<small>${state.id?'보유 '+n(m.owned):'보유량 미확인'}</small></div>`).join(''):
         `<b class="sp-gold">${n(r.price)} 골드</b><small>${r.qty>1?`${n(r.qty)}개 묶음`:'개당 가격'}</small>`}</td>
-      <td data-label="상태">${available(r)}<div>${compareButton(i)}</div></td>
+      <td data-label="상태">${r.remaining===0?`<span class="sp-finished">${icon('check',14)}횟수 소진</span>${r.affordable===false?`<small>${trade?'재료':'골드'} 부족</small>`:''}`:available(r)}<div>${compareButton(i)}</div></td>
       <td data-label="한도">${periodInfo(r)}
         <small>${r.scope==='server'?'서버':'캐릭터'} · ${!state.id?'캐릭터 미선택':n(r.used)+'회 이용'}</small></td>
       <td><div class="actions">${edit(i)}<button type="button" data-offer-log="${i}"
@@ -71,15 +83,23 @@ export async function renderSupply(){
             <select id="supplyPeriod" aria-label="제한 주기"><option value="">전체 주기</option><option value="daily">일일</option>
               <option value="weekly">주간</option><option value="unlimited">무제한</option></select>${icon('down',14)}
           </label>
+          <label class="select" id="statusFilter">${icon('filter',15)}
+            <select id="supplyStatus" aria-label="조달 상태"><option value="">전체 상태</option>
+              <option value="available">이용 가능</option><option value="remaining">횟수 남음</option>
+              <option value="exhausted">횟수 소진 (완료)</option><option value="insufficient">재료·골드 부족</option>
+            </select>${icon('down',14)}
+          </label>
           <button type="button" id="supplyReload" class="plain" aria-label="저장된 목록 새로고침">${icon('sync',17)}</button>
         </div>
       </div>
+      <div id="supplyLimits" role="status" hidden></div>
       <div id="supplyNotice" role="status" hidden></div>
       <div id="supplyList"></div>
     </section>
     <p id="supplyNote"></p>
   </section>`;
   const root=$('#supplyPage'),list=$('#supplyList'),search=$('#supplySearch'),period=$('#supplyPeriod');
+  const status=$('#supplyStatus'),limits=$('#supplyLimits');
   const name=$('#supplyName'),qty=$('#supplyQty'),notice=$('#supplyNotice'),lookup=$('#supplyPrices');
   const mounted=()=>root.isConnected&&state.id===character_id;
   let data=null,entries=[],selection=null,page=1,revision=0,marketRequest=0;
@@ -92,7 +112,8 @@ export async function renderSupply(){
       const active=btn.dataset.supplyTab===kind;
       btn.classList.toggle('active',active);btn.setAttribute('aria-pressed',active);
     });
-    $('#spControls',root).hidden=$('#periodFilter',root).hidden=hasMarket();
+    $('#spControls',root).hidden=$('#periodFilter',root).hidden=$('#statusFilter',root).hidden=hasMarket();
+    status.disabled=!character_id;
     $('#supplyConfig',root).disabled=!data;
     $('#supplyAdd',root).innerHTML=icon('plus')+(kind==='trade'?'교환 추가':'상품 추가');
     $('#supplyTitle',root).textContent=hasMarket()?(selection?'시세 조회 결과':'마지막 조회 시세'):kinds[kind]+' 목록';
@@ -112,8 +133,18 @@ export async function renderSupply(){
     }
     const h=hasMarket(),q=fold(search.value);
     const all=h?quotes(selection||entries):(data?.offers||[]).filter(r=>r.kind===kind);
+    const limited=!h&&character_id?all.filter(r=>r.period!=='unlimited'&&r.remaining!=null):[];
+    limits.hidden=!limited.length;
+    if(limited.length){
+      const used=limited.filter(r=>r.remaining===0).length;
+      limits.innerHTML=`<span>${icon('history',16)}직접 기록 기준</span>
+        <span>일일·주간 제한 <b>${n(limited.length)}건</b> 중</span>
+        <span>횟수 소진 <b>${n(used)}건</b></span><span>잔여 있음 <b>${n(limited.length-used)}건</b></span>
+        <small>이 탭 전체 · 게임 내 완료 여부는 자동 조회되지 않습니다.</small>`;
+    }else limits.replaceChildren();
     const rows=all.filter(r=>{
       if(!h&&period.value&&period.value!==r.period)return false;
+      if(!h&&!matchesStatus(r,status.value))return false;
       const values=h?[r.entry.name,r.row?.rarity,r.row?.season]:[r.name,r.npc,r.region,r.variant,...r.inputs.map(i=>i.name)];
       return !q||values.some(s=>fold(s).includes(q));
     });
@@ -146,13 +177,13 @@ export async function renderSupply(){
     });
   }
   function filter(){page=1;draw();}
-  function reset(){search.value=period.value='';filter();}
+  function reset(){search.value=period.value=status.value='';filter();}
   function switchTab(tab){
     kind=tab;selection=null;message();reset();
   }
   function done(book,hint){
     if(!mounted())return;
-    revision++;data=book;message();reset();toast(hint);
+    revision++;data=book;message();draw();toast(hint);
   }
   function merge(updated){
     if(!mounted())return;
@@ -193,7 +224,7 @@ export async function renderSupply(){
   root.querySelectorAll('[data-supply-tab]').forEach(btn=>btn.onclick=()=>{
     switchTab(btn.dataset.supplyTab);reload();
   });
-  search.oninput=period.onchange=filter;
+  search.oninput=period.onchange=status.onchange=filter;
   $('#supplyQuick').onsubmit=run(()=>{
     if(!name.value.trim())throw Error('비교할 품목을 입력하세요.');
     compare(name.value.trim().normalize(),+qty.value,{},merge);
